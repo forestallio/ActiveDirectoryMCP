@@ -423,7 +423,7 @@ public sealed partial class EditEngine
     public async Task<EditResult> RollbackAsync(string changeId, bool dryRun, bool force, CancellationToken ct)
     {
         var record = _store.Get(changeId) ?? throw new ArgumentException($"Change '{changeId}' was not found in {_store.Folder}.");
-        if (record.RolledBackBy is not null && !force)
+        if (record.RolledBackBy is not null && !force && IsRolledBack(record, _store.Get))
         {
             throw new ArgumentException($"Change {changeId} was already rolled back by {record.RolledBackBy}. Roll back {record.RolledBackBy} to redo it, or pass force=true.");
         }
@@ -507,6 +507,12 @@ public sealed partial class EditEngine
                 return await DeleteDnsZoneAsync(t, record.Details["server"]!.GetValue<string>(), record.Details["zone"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.DnsZoneDelete:
                 return await RestoreDnsZoneAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.CertTemplateCreate:
+            case ChangeOperations.CertTemplateRestore:
+                var oidGuid = record.Details["oidGuid"]?.GetValue<string>() is { } og ? Guid.Parse(og) : (Guid?)null;
+                return await DeleteCertTemplateAsync(t, guid, oidGuid, record.Details["configuration"]?.GetValue<string>() ?? string.Empty, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.CertTemplateDelete:
+                return await RestoreCertTemplateAsync(t, record, dryRun, ct).ConfigureAwait(false);
             default:
                 throw new ArgumentException($"Change {changeId} ({record.Operation}) cannot be rolled back.");
         }
@@ -601,6 +607,11 @@ public sealed partial class EditEngine
             case ChangeOperations.DnsZoneDelete:
             case ChangeOperations.DnsZoneRestore:
                 problems.AddRange(await CheckDnsAsync(record, ct).ConfigureAwait(false));
+                break;
+            case ChangeOperations.CertTemplateCreate:
+            case ChangeOperations.CertTemplateDelete:
+            case ChangeOperations.CertTemplateRestore:
+                problems.AddRange(await CheckPkiAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.Delete:
                 var state = await DeletedStateAsync(server, guid, ct).ConfigureAwait(false);

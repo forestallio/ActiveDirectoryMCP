@@ -13,7 +13,7 @@ public sealed partial class EditEngine
     /// <summary>Rolls back the selected changes newest first, through <see cref="RollbackAsync"/>; stops at the first failure.</summary>
     public async Task<BatchRollbackResult> RollbackManyAsync(IReadOnlyList<ChangeRecord> selected, bool dryRun, bool force, CancellationToken ct)
     {
-        var plan = PlanRollback(selected);
+        var plan = PlanRollback(selected, _store.Get);
         var items = new List<BatchRollbackItem>();
         var stopped = false;
         foreach (var (record, skip) in plan)

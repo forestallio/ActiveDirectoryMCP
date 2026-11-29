@@ -2,9 +2,9 @@
 
 # ActiveDirectoryMCP
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects, Group Policy Objects and AD-integrated DNS.
+A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects, Group Policy Objects, AD-integrated DNS and AD CS certificate templates.
 
-> **Status:** early development (0.1.0). Read-only, edit, Group Policy, DNS and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
+> **Status:** early development (0.1.0). Read-only, edit, Group Policy, DNS, AD CS (directory side) and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
 
 ## Design in short
 
@@ -40,7 +40,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
 - Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445), and `ad_set_object_acl` and `ad_get_object_acl` with `includeAudit` use LDAP directly (signed and sealed). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain. The DNS tools talk to the DNS server (by default the domain controller the server uses) over WinRM/CIM (5985).
 - No .NET installation: the build output is self-contained.
 
-**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, linking a GPO needs write access to the OU, and reading or changing audit entries (SACL) needs the "Manage auditing and security log" right on the domain controllers. No credentials are stored.
+**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, linking a GPO needs write access to the OU, and reading or changing audit entries (SACL) needs the "Manage auditing and security log" right on the domain controllers. Certificate templates and CA objects live in the forest's configuration partition: changing them needs Enterprise Admins or delegated rights there. No credentials are stored.
 
 **To build:** the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, on any Windows x64 machine (it can be the same machine).
 
@@ -184,6 +184,8 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_list_dns_zones` | Zones of a DNS server: type, AD integration, replication scope, dynamic updates, reverse lookup |
 | `ad_get_dns_records` | Records of a zone, or of one name and/or type, with data, TTL and the dynamic-registration timestamp |
 | `ad_find_dns_records` | Records in every zone whose name or data contains a text, for example the A and PTR records of an IP address |
+| `ad_list_certificate_authorities` | Enterprise CAs (configuration string, CA certificate, published templates, NTAuth membership), NTAuth and root certificates in AD |
+| `ad_list_certificate_templates`, `ad_get_certificate_template` | Certificate templates with settings decoded (EKUs, validity, subject and enrollment flags, approval, signatures, key options), publishing CAs, and Enroll / AutoEnroll / control rights |
 
 **Edit (`ReadWrite` mode only)**
 
@@ -209,6 +211,9 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_add_dns_record`, `ad_remove_dns_record` | Add an A, AAAA, CNAME, PTR, MX, SRV or TXT record; remove the records of a name that match the given data, or all of them |
 | `ad_set_dns_record` | Make one record the only record of its name and type: change an address, retarget a CNAME, change a TTL |
 | `ad_create_dns_zone`, `ad_delete_dns_zone` | Create an AD-integrated primary zone (forward, or reverse from a network ID); delete a zone with its records (restorable from the Recycle Bin) |
+| `ad_publish_certificate_template` | Publish a template on an enterprise CA, or unpublish it |
+| `ad_set_certificate_template` | Change template settings: display name, validity and renewal, subject supplied in the request, manager approval, authorized signatures, EKUs, exportable key, key size, autoenrollment, raw flags |
+| `ad_copy_certificate_template` | Duplicate a template with a new OID (not published, no Enroll rights); grant Enroll with `ad_set_object_acl` (extended right `Certificate-Enrollment`) |
 | `ad_rollback_change` | Undo a recorded change |
 | `ad_rollback_changes` | Undo several changes, newest first: a list, everything since a time, or everything of a server session |
 | `ad_list_changes` | Recorded changes on this machine, newest first |
@@ -216,6 +221,8 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 Group Policy editing covers what the Microsoft GroupPolicy module can do. Security settings (user rights, restricted groups, security options), audit policy, scripts, Group Policy Preferences, software installation, WMI filters and site links are not supported.
 
 DNS editing covers records of the types above and AD-integrated primary zones. DNS server settings (forwarders, scavenging, conditional forwarders, zone transfers, DNSSEC) are not supported.
+
+The AD CS tools work on the directory side only: CA and template objects in the configuration partition. Issued and pending certificates, revocation, CRLs and CA settings (the CA's own database and registry) are not supported yet. The tools return template settings and rights as data; they do not assess them.
 
 **Resources:** `admcp://config/effective` (mode, identity, pinned domain controllers, limits, log folders) and, in `ReadWrite` mode, `admcp://changes/{changeId}` (one recorded change with typed before and after values).
 
@@ -231,7 +238,9 @@ Group Policy changes follow the same model. A GPO setting, permission or restore
 
 DNS record changes record the records of the name and type before and after. Rolling one back undoes only what that change did: it removes the records it added and adds back, with their old TTL, the records it removed; records that someone else added to the same name stay. It stops when a record the change added is gone or one it removed is back. Rolling back a zone deletion restores the zone's directory object from the Recycle Bin under its original name, then its record objects, then has the DNS server load it again: the same zone with its records, timestamps and permissions. This works for AD-integrated primary zones with the Recycle Bin enabled.
 
-`ad_rollback_changes` undoes several changes in one call, newest first, for example `session=current` for everything done through the running server. Changes that were already rolled back, and change + rollback pairs, are skipped; it stops at the first failure. Run it with `dryRun=true` first.
+Publishing a template and changing its settings are attribute changes and roll back like them. Rolling back a template copy deletes the template and its OID object together; rolling that back restores both from the Recycle Bin with the same GUID, OID and permissions. A template that is published on a CA is not deleted by a rollback until it is unpublished. The CA picks up a publish or unpublish from its domain controller within seconds (about 15 in the lab).
+
+`ad_rollback_changes` undoes several changes in one call, newest first, for example `session=current` for everything done through the running server. Changes that were already rolled back, and change + rollback pairs, are skipped; a change whose rollback was itself rolled back is in effect again and is rolled back. It stops at the first failure. Run it with `dryRun=true` first.
 
 - **Change log:** `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\<changeId>.json`, one file per applied change. `ad_rollback_change` reads it, also after a restart; changes made on another machine cannot be rolled back here. Passwords are not recorded.
 - **GPO backups:** `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\gpo-backups`, one folder per backup. They contain the GPO's settings; delete old ones when you no longer need to roll back.
@@ -280,7 +289,7 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
 - `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
-- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback). Run them only in a lab.
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback) and `Invoke-AdcsTest.ps1` (CA and template reads, template copy, settings, Enroll right, publish, rollback chain; needs an enterprise CA). Run them only in a lab.
 
 Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 

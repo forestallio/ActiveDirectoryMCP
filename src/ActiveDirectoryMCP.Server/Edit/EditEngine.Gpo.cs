@@ -444,18 +444,36 @@ public sealed partial class EditEngine
     }
 
     /// <summary>Order in which to roll back a selection of changes, and why some are skipped (PLAN §6.4, toplu).</summary>
-    internal static IReadOnlyList<(ChangeRecord Record, string? SkipReason)> PlanRollback(IEnumerable<ChangeRecord> selected)
+    internal static IReadOnlyList<(ChangeRecord Record, string? SkipReason)> PlanRollback(IEnumerable<ChangeRecord> selected, Func<string, ChangeRecord?>? lookup = null)
     {
         var set = selected.ToList();
-        var ids = set.Select(r => r.ChangeId).ToHashSet(StringComparer.Ordinal);
+        var byId = set.ToDictionary(r => r.ChangeId, StringComparer.Ordinal);
+        lookup ??= id => byId.GetValueOrDefault(id);
         return set
             .OrderByDescending(r => r.Timestamp)
             .ThenByDescending(r => r.ChangeId, StringComparer.Ordinal)
-            .Select(r => (r, r.RolledBackBy is not null ? $"already rolled back by {r.RolledBackBy}"
-                : r.RollbackOf is not null && ids.Contains(r.RollbackOf) ? $"it rolled back {r.RollbackOf}, which is also selected; the two cancel out"
+            .Select(r => (r, IsRolledBack(r, lookup) ? $"already rolled back by {r.RolledBackBy}"
+                : r.RollbackOf is not null && byId.ContainsKey(r.RollbackOf) ? $"it rolled back {r.RollbackOf}, which is also selected; the two cancel out"
                 : !r.Reversible ? "cannot be rolled back: " + r.IrreversibleReason
                 : (string?)null))
             .ToList();
+    }
+
+    /// <summary>
+    /// True when the change is undone now: it was rolled back, and that rollback was not itself rolled back (and so on along the chain).
+    /// A change whose rollback was rolled back is in effect again and can be rolled back.
+    /// </summary>
+    internal static bool IsRolledBack(ChangeRecord record, Func<string, ChangeRecord?> lookup)
+    {
+        var undone = false;
+        var current = record;
+        for (var depth = 0; current?.RolledBackBy is { } next && depth < 256; depth++)
+        {
+            undone = !undone;
+            current = lookup(next);
+        }
+
+        return undone;
     }
 
     private async Task<IReadOnlyList<string>> CheckGpoAsync(ChangeRecord record, CancellationToken ct)

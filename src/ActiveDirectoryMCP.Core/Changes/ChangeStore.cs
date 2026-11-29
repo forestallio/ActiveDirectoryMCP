@@ -28,6 +28,9 @@ public static class ChangeOperations
     public const string DnsZoneCreate = "DnsZoneCreate";
     public const string DnsZoneDelete = "DnsZoneDelete";
     public const string DnsZoneRestore = "DnsZoneRestore";
+    public const string CertTemplateCreate = "CertTemplateCreate";
+    public const string CertTemplateDelete = "CertTemplateDelete";
+    public const string CertTemplateRestore = "CertTemplateRestore";
 }
 
 /// <summary>One change made by the server: what was done to which object (by GUID), the typed values before and after, and how to undo it.</summary>

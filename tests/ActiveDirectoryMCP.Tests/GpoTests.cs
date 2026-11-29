@@ -170,6 +170,30 @@ public sealed class GpoTests : IDisposable
     }
 
     [Fact]
+    public void A_change_whose_rollback_was_rolled_back_is_in_effect_again()
+    {
+        // x was rolled back by y, and y by z: x is in effect, y and z cancel out.
+        var t0 = new DateTimeOffset(2026, 11, 29, 10, 0, 0, TimeSpan.Zero);
+        var x = Record("20261129-100000-aaaaaa", t0, reversible: true, rolledBackBy: "20261129-100100-bbbbbb");
+        var y = Record("20261129-100100-bbbbbb", t0.AddMinutes(1), reversible: true, rollbackOf: x.ChangeId, rolledBackBy: "20261129-100200-cccccc");
+        var z = Record("20261129-100200-cccccc", t0.AddMinutes(2), reversible: true, rollbackOf: y.ChangeId);
+        var all = new[] { x, y, z }.ToDictionary(r => r.ChangeId);
+
+        Assert.False(EditEngine.IsRolledBack(x, id => all.GetValueOrDefault(id)));
+        Assert.True(EditEngine.IsRolledBack(y, id => all.GetValueOrDefault(id)));
+        Assert.False(EditEngine.IsRolledBack(z, id => all.GetValueOrDefault(id)));
+
+        var plan = EditEngine.PlanRollback([x, y, z]);
+        Assert.Contains("cancel out", plan[0].SkipReason);
+        Assert.Contains("already rolled back", plan[1].SkipReason);
+        Assert.Null(plan[2].SkipReason);
+
+        // Only x selected, the rest looked up in the change log: x is still rolled back once.
+        Assert.Null(EditEngine.PlanRollback([x], id => all.GetValueOrDefault(id))[0].SkipReason);
+        Assert.Contains("already rolled back", EditEngine.PlanRollback([y], id => all.GetValueOrDefault(id))[0].SkipReason);
+    }
+
+    [Fact]
     public async Task Batch_rollback_of_a_session_returns_to_the_state_before_it()
     {
         var guid = _gp.Directory.Add("CN=alice,OU=Test,DC=corp,DC=example", ("description", "original"), ("title", "t0"));
