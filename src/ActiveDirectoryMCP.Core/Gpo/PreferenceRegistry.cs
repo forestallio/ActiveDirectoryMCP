@@ -25,7 +25,7 @@ public sealed record PreferenceRegistryItem(
 /// Set-GPPrefRegistryValue writes string values one character short (PLAN §2 #30, §13). A value is changed in place in its first item, which keeps its
 /// uid, item-level targeting and options; further items of the same value are removed; every other item and collection stays as it is.
 /// </summary>
-public sealed class PreferenceRegistry
+public sealed class PreferenceRegistry : PreferenceFile
 {
     public const string RootClsid = "{A3CCFC41-DFDB-43a5-8D26-0FE8B954DA51}";
     public const string ItemClsid = "{9CD4B2F4-923D-47f5-A062-E897DD1DAD50}";
@@ -36,49 +36,27 @@ public sealed class PreferenceRegistry
         ["HKLM"] = "HKEY_LOCAL_MACHINE", ["HKCU"] = "HKEY_CURRENT_USER", ["HKCR"] = "HKEY_CLASSES_ROOT", ["HKU"] = "HKEY_USERS", ["HKCC"] = "HKEY_CURRENT_CONFIG",
     };
 
-    private static readonly Dictionary<string, (char Letter, int Image)> Actions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Create"] = ('C', 0), ["Replace"] = ('R', 1), ["Update"] = ('U', 2), ["Delete"] = ('D', 3),
-    };
-
     private static readonly Dictionary<string, string> Types = new(StringComparer.OrdinalIgnoreCase)
     {
         ["String"] = "REG_SZ", ["ExpandString"] = "REG_EXPAND_SZ", ["DWord"] = "REG_DWORD", ["QWord"] = "REG_QWORD", ["Binary"] = "REG_BINARY", ["MultiString"] = "REG_MULTI_SZ",
     };
 
-    private readonly XDocument _document;
-
-    private PreferenceRegistry(XDocument document) => _document = document;
-
-    public static PreferenceRegistry Parse(string? text)
+    private PreferenceRegistry(XDocument document)
+        : base(document, "Registry")
     {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return new PreferenceRegistry(new XDocument(new XElement("RegistrySettings", new XAttribute("clsid", RootClsid))));
-        }
-
-        // XDocument.Parse prohibits DTDs and resolves no external entities.
-        var document = XDocument.Parse(text.TrimStart('﻿'));
-        if (document.Root?.Name.LocalName != "RegistrySettings")
-        {
-            throw new ArgumentException("Registry.xml has no RegistrySettings root element.");
-        }
-
-        return new PreferenceRegistry(document);
     }
 
-    public bool HasItems => Elements().Any();
+    public static PreferenceRegistry Parse(string? text) => new(Load(text, "Registry.xml", "RegistrySettings", RootClsid));
 
     /// <summary>Every registry item in file order, also those inside collections.</summary>
-    public IReadOnlyList<PreferenceRegistryItem> Items => Elements().Select((e, i) => Describe(e, i + 1)).ToList();
+    public IReadOnlyList<PreferenceRegistryItem> Items => Ordered(_ => true).Select(x => Describe(x.Item, x.Order)).ToList();
 
     /// <summary>The items of one value (hive, key and value name compared case-insensitively).</summary>
     public IReadOnlyList<PreferenceRegistryItem> Matching(string hive, string key, string valueName) =>
-        Elements().Select((e, i) => (e, i)).Where(x => Matches(x.e, hive, key, valueName)).Select(x => Describe(x.e, x.i + 1)).ToList();
+        Ordered(e => Matches(e, hive, key, valueName)).Select(x => Describe(x.Item, x.Order)).ToList();
 
     /// <summary>The items of one value as compact XML, for change records and their consistency check.</summary>
-    public IReadOnlyList<string> MatchingXml(string hive, string key, string valueName) =>
-        Elements().Where(e => Matches(e, hive, key, valueName)).Select(e => e.ToString(SaveOptions.DisableFormatting)).ToList();
+    public IReadOnlyList<string> MatchingXml(string hive, string key, string valueName) => MatchingXml(e => Matches(e, hive, key, valueName));
 
     /// <summary>
     /// Makes one item the value's only item: the first existing item is updated (its uid, targeting and options stay), or a new item is added at the end.
@@ -86,28 +64,13 @@ public sealed class PreferenceRegistry
     /// </summary>
     public int Set(string hive, string key, string valueName, string action, string type, object? value, bool disabled, DateTime changedUtc)
     {
-        if (!Actions.TryGetValue(action, out var a))
-        {
-            throw new ArgumentException($"Unknown action '{action}'. Use Create, Replace, Update or Delete.");
-        }
-
+        var a = ActionOf(action);
         var registryType = a.Letter == 'D' ? "REG_SZ" : Types.TryGetValue(type, out var t) ? t : throw new ArgumentException(
             $"Unsupported type '{type}'. Use String, ExpandString, DWord, QWord, Binary or MultiString.");
         var matches = Elements().Where(e => Matches(e, hive, key, valueName)).ToList();
-        var item = matches.FirstOrDefault() is { } first ? new XElement(first) : new XElement("Registry",
-            new XAttribute("clsid", ItemClsid), new XAttribute("uid", "{" + Guid.NewGuid().ToString().ToUpperInvariant() + "}"));
-        item.SetAttributeValue("name", valueName);
+        var item = Prepare(matches, "Registry", ItemClsid, "status");
+        var properties = Stamp(item, valueName, a.Image, changedUtc, disabled, "0");
         item.SetAttributeValue("status", valueName);
-        item.SetAttributeValue("image", a.Image.ToString(CultureInfo.InvariantCulture));
-        item.SetAttributeValue("changed", changedUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
-        item.SetAttributeValue("disabled", disabled ? "1" : "0");
-        var properties = item.Element("Properties");
-        if (properties is null)
-        {
-            properties = new XElement("Properties");
-            item.AddFirst(properties);
-        }
-
         properties.SetAttributeValue("action", a.Letter.ToString());
         properties.SetAttributeValue("displayDecimal", properties.Attribute("displayDecimal")?.Value ?? "0");
         properties.SetAttributeValue("default", "0");
@@ -131,27 +94,14 @@ public sealed class PreferenceRegistry
             properties.SetAttributeValue("value", Encode(registryType, value));
         }
 
-        Replace(matches, [item]);
-        return Math.Max(0, matches.Count - 1);
+        return Put(matches, item);
     }
 
     /// <summary>Removes every item of the value; returns how many there were.</summary>
-    public int Remove(string hive, string key, string valueName)
-    {
-        var matches = Elements().Where(e => Matches(e, hive, key, valueName)).ToList();
-        Replace(matches, []);
-        return matches.Count;
-    }
+    public int Remove(string hive, string key, string valueName) => Remove(e => Matches(e, hive, key, valueName));
 
-    /// <summary>Puts items (compact XML from <see cref="MatchingXml"/>) in place of the value's current items: where the first of them is, else at the end.</summary>
-    public void RestoreMatching(string hive, string key, string valueName, IEnumerable<string> itemsXml)
-    {
-        var matches = Elements().Where(e => Matches(e, hive, key, valueName)).ToList();
-        Replace(matches, itemsXml.Select(x => XElement.Parse(x)).ToList());
-    }
-
-    /// <summary>The file text with an XML declaration, as GPMC writes it (the caller writes it as UTF-8 with a byte order mark).</summary>
-    public string Format() => "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" + _document.Root!.ToString().Replace("\n", "\r\n", StringComparison.Ordinal).Replace("\r\r\n", "\r\n", StringComparison.Ordinal) + "\r\n";
+    /// <summary>Puts items (compact XML from <see cref="MatchingXml(string, string, string)"/>) in place of the value's current items: where the first of them is, else at the end.</summary>
+    public void RestoreMatching(string hive, string key, string valueName, IEnumerable<string> itemsXml) => RestoreMatching(e => Matches(e, hive, key, valueName), itemsXml);
 
     /// <summary>HKLM\Software\X (or HKEY_LOCAL_MACHINE\Software\X) -> ("HKEY_LOCAL_MACHINE", "Software\X").</summary>
     public static (string Hive, string Key) SplitKey(string path)
@@ -210,8 +160,6 @@ public sealed class PreferenceRegistry
     private static string Plain(string value) =>
         value.IndexOf('\0') >= 0 ? throw new ArgumentException("A registry value cannot contain a NUL character.") : value;
 
-    private IEnumerable<XElement> Elements() => _document.Root!.Descendants("Registry").Where(e => e.Element("Properties") is not null);
-
     private static bool Matches(XElement item, string hive, string key, string valueName)
     {
         var p = item.Element("Properties")!;
@@ -221,35 +169,10 @@ public sealed class PreferenceRegistry
             && p.Attribute("default")?.Value != "1";
     }
 
-    /// <summary>Removes the old items and puts the new ones where the first old item was (same parent and position), or at the end of the root.</summary>
-    private void Replace(IReadOnlyList<XElement> old, IReadOnlyList<XElement> replacement)
-    {
-        if (old.Count > 0)
-        {
-            var anchor = old[0];
-            foreach (var item in replacement)
-            {
-                anchor.AddBeforeSelf(item);
-            }
-
-            foreach (var item in old)
-            {
-                item.Remove();
-            }
-        }
-        else
-        {
-            _document.Root!.Add(replacement);
-        }
-    }
-
     private static PreferenceRegistryItem Describe(XElement item, int order)
     {
         var p = item.Element("Properties")!;
         var registryType = p.Attribute("type")?.Value ?? "REG_SZ";
-        var letter = p.Attribute("action")?.Value ?? "U";
-        var action = Actions.FirstOrDefault(a => string.Equals(a.Value.Letter.ToString(), letter, StringComparison.OrdinalIgnoreCase)).Key ?? letter;
-        var collections = item.Ancestors("Collection").Reverse().Select(c => c.Attribute("name")?.Value ?? "?").ToList();
         return new PreferenceRegistryItem(
             order,
             p.Attribute("hive")?.Value ?? string.Empty,
@@ -257,12 +180,12 @@ public sealed class PreferenceRegistry
             p.Attribute("name")?.Value ?? string.Empty,
             TypeName(registryType),
             Decode(registryType, p),
-            action,
-            item.Attribute("disabled")?.Value == "1",
-            collections.Count == 0 ? null : string.Join("\\", collections),
-            item.Element("Filters") is { HasElements: true },
-            item.Attribute("removePolicy")?.Value == "1",
-            item.Attribute("userContext")?.Value == "1",
+            ActionName(p.Attribute("action")?.Value),
+            Flag(item, "disabled"),
+            CollectionOf(item),
+            HasTargeting(item),
+            Flag(item, "removePolicy"),
+            Flag(item, "userContext"),
             item.Attribute("uid")?.Value,
             item.Attribute("changed")?.Value);
     }

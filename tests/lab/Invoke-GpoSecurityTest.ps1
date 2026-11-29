@@ -1,19 +1,24 @@
 <#
 .SYNOPSIS
-    End-to-end test of the GPO security settings, registry preference and advanced audit policy tools in a lab domain, with this computer as the
-    Group Policy client.
+    End-to-end test of the GPO security settings, preference (registry, local users and groups, services) and advanced audit policy tools in a
+    lab domain, with this computer as the Group Policy client.
 
 .DESCRIPTION
     Starts the server in ReadWrite mode, pinned to the domain controller this computer uses for Group Policy, and talks MCP JSON-RPC to it
     over stdio (scripts/McpStdioClient.ps1). Creates a work OU below the seeded test OU and a GPO named admcp-e2e-sec-<time> linked to it,
-    sets a user right, a security option, a restricted group, an account policy and two registry preferences (one a string with a space, which
-    Set-GPPrefRegistryValue would cut) and one advanced audit subcategory, and checks them in the server's own read tools and in the GPMC report. Restricted groups and the account policy are rolled back before the client sees them. Then it moves this computer into the
-    work OU (ad_move_object), runs gpupdate until the user right, the security option and the preferences are applied, rolls them back and
-    waits until the computer has its previous values again (preference values stay on a client, so the test deletes its test key), and removes everything with one ad_rollback_changes call for the server session.
+    sets a user right, a security option, a restricted group, an account policy, two registry preferences (one a string with a space, which
+    Set-GPPrefRegistryValue would cut), a local group, a local user and a service preference, and one advanced audit subcategory, and checks
+    them in the server's own read tools and in the GPMC report. Restricted groups and the account policy are rolled back before the client sees
+    them. Then it moves this computer into the work OU (ad_move_object), runs gpupdate until the settings are applied, changes the local group,
+    user and service preferences once more (remove the member, delete the user, start the service) and waits for those, rolls everything back and
+    waits until the computer has its previous values again, and removes everything with one ad_rollback_changes call for the server session.
 
     Only harmless settings reach the client: an extra group in SeTimeZonePrivilege, the number of cached logons (10 -> 11), two values under
-    HKLM\Software\AdMcpE2EPref and auditing of the IPsec Driver subcategory. Whatever happens, the computer is moved back to where it was and the values are put back or removed. Run on the lab management machine as an account that
-    can create GPOs and move this computer.
+    HKLM\Software\AdMcpE2EPref, auditing of the IPsec Driver subcategory, the seeded group in the local Remote Desktop Users group (then removed
+    again), a local test account admcp-e2e-u that the test creates (changed, then deleted by the preference) and the Telephony service (TapiSrv:
+    Disabled, then Manual and started). Preference results stay on a client after the GPO stops applying, so the test puts them back itself.
+    Whatever happens, the computer is moved back to where it was and the values are put back or removed. Run on the lab management machine as an
+    account that can create GPOs and move this computer.
 
 .EXAMPLE
     .\Invoke-GpoSecurityTest.ps1 -ServerExe C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe -LabDomain corp.example
@@ -44,6 +49,11 @@ $prefPath = 'HKLM:\Software\AdMcpE2EPref'
 $prefCse = '{B087BE9D-ED37-454F-AF9C-04291E351182}'
 $auditCse = '{F3CCC681-B74C-4060-9F26-CD84525DCA2A}'
 $auditSub = '{0CCE9213-69AE-11D9-BED3-505054503030}'
+$groupsCse = '{17D89FEC-5C44-4972-B12D-241CAEF74509}'
+$servicesCse = '{91FBB303-0CD5-4055-BF42-E512A681B325}'
+$rdu = 'S-1-5-32-555'
+$localUser = 'admcp-e2e-u'
+$service = 'TapiSrv'
 
 function Check([string]$Name, [scriptblock]$Body) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -93,6 +103,12 @@ function CachedLogons { "$((Get-ItemProperty $winlogon).CachedLogonsCount)" }
 
 function IpsecAudit { (auditpol /get /subcategory:$auditSub /r | ConvertFrom-Csv).'Inclusion Setting' }
 
+function RduHasGroup { [bool](Get-LocalGroupMember -SID $rdu | Where-Object { $_.SID.Value -eq $groupSid }) }
+
+function TestUser { Get-LocalUser $localUser -ErrorAction SilentlyContinue }
+
+function ServiceState { $s = Get-Service $service; "$($s.StartType)/$($s.Status)" }
+
 # gpupdate until the condition holds: replication of the computer's move and of SYSVOL may take a moment.
 function WaitFor([scriptblock]$Condition, [string]$What) {
     $deadline = (Get-Date).AddSeconds($ApplyTimeoutSeconds)
@@ -107,7 +123,11 @@ function WaitFor([scriptblock]$Condition, [string]$What) {
 function GpcState {
     $o = Get-ADObject "CN={$($state.GpoId)},CN=Policies,CN=System,$domainDn" -Properties versionNumber, gPCMachineExtensionNames -Server $dc
     $g = Get-GPO -Guid $state.GpoId -Domain $LabDomain -Server $dc
-    [pscustomobject]@{ Security = "$($o.gPCMachineExtensionNames)" -like "*$securityCse*"; Preferences = "$($o.gPCMachineExtensionNames)" -like "*$prefCse*"; Audit = "$($o.gPCMachineExtensionNames)" -like "*$auditCse*"; Ds = $g.Computer.DSVersion; Sysvol = $g.Computer.SysvolVersion }
+    $ext = "$($o.gPCMachineExtensionNames)"
+    [pscustomobject]@{
+        Security = $ext -like "*$securityCse*"; Preferences = $ext -like "*$prefCse*"; Audit = $ext -like "*$auditCse*"; Groups = $ext -like "*$groupsCse*"
+        Services = $ext -like "*$servicesCse*"; Ds = $g.Computer.DSVersion; Sysvol = $g.Computer.SysvolVersion
+    }
 }
 
 # This computer is the client. The server is pinned to the DC it uses for Group Policy, so the GPO files and the move are there when gpupdate runs.
@@ -116,9 +136,11 @@ $domainDn = (Get-ADDomain -Server $dc).DistinguishedName
 $computer = Get-ADComputer $env:COMPUTERNAME -Server $dc
 $originalDn = $computer.DistinguishedName
 $groupSid = (Get-ADGroup $Group -Server $dc).SID.Value
-$original = @{ TimeZone = UserRight 'SeTimeZonePrivilege'; Cache = CachedLogons; Audit = IpsecAudit }
+$original = @{ TimeZone = UserRight 'SeTimeZonePrivilege'; Cache = CachedLogons; Audit = IpsecAudit; Rdu = RduHasGroup; Service = Get-Service $service }
 $timeZoneSids = @($original.TimeZone -split ',' | ForEach-Object { $_.Trim().TrimStart('*') } | Where-Object { $_ })
-$editTools = 'ad_set_gpo_user_right', 'ad_set_gpo_restricted_group', 'ad_set_gpo_security_option', 'ad_set_gpo_security_policy', 'ad_set_gpo_preference_registry_value', 'ad_set_gpo_audit_policy'
+$editTools = 'ad_set_gpo_user_right', 'ad_set_gpo_restricted_group', 'ad_set_gpo_security_option', 'ad_set_gpo_security_policy', 'ad_set_gpo_preference_registry_value',
+    'ad_set_gpo_preference_local_group', 'ad_set_gpo_preference_local_user', 'ad_set_gpo_preference_service', 'ad_set_gpo_audit_policy'
+$readTools = 'ad_get_gpo_security_settings', 'ad_get_gpo_preference_registry', 'ad_get_gpo_preference_local_users_and_groups', 'ad_get_gpo_preference_services', 'ad_get_gpo_audit_policy'
 $environment = @{
     ADMCP__Mode = 'ReadWrite'; ADMCP__Changes__Path = "$run\changes"; ADMCP__Audit__Path = "$run\audit"
     ADMCP__Domains__0__Name = $LabDomain; ADMCP__Domains__0__Server = $dc; ADMCP__Domains__0__Default = 'true'
@@ -128,7 +150,8 @@ Check 'ReadOnly mode: the security read tool only' {
     $ro = Start-McpServer -Exe $ServerExe -Environment @{ ADMCP__Audit__Path = "$run\audit-ro" } -TimeoutSeconds $TimeoutSeconds -ClientName admcp-gpo-security-test
     try { $names = @((Send-McpRequest $ro 'tools/list').tools | ForEach-Object name) } finally { Stop-McpServer $ro }
     $present = @($editTools | Where-Object { $names -contains $_ })
-    Assert-True ($names -contains 'ad_get_gpo_security_settings' -and $names -contains 'ad_get_gpo_preference_registry' -and $names -contains 'ad_get_gpo_audit_policy' -and $present.Count -eq 0) "read tools missing or edit tools present: $($present -join ',')"
+    $absent = @($readTools | Where-Object { $names -notcontains $_ })
+    Assert-True ($absent.Count -eq 0 -and $present.Count -eq 0) "read tools missing: $($absent -join ','); edit tools present: $($present -join ',')"
     "$($names.Count) tools; client $originalDn, DC $dc, SeTimeZonePrivilege=[$($original.TimeZone)], CachedLogonsCount=$($original.Cache)"
 }
 
@@ -240,24 +263,70 @@ try {
         "client before: $($original.Audit)"
     }
 
+    Check 'ad_set_gpo_preference_local_group, _local_user and _service: read tools and report' {
+        if (-not (TestUser)) {
+            New-LocalUser -Name $localUser -Password (ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'Aa1!') -AsPlainText -Force) -Description 'ActiveDirectoryMCP lab test' | Out-Null
+        }
+        $dry = Call 'ad_set_gpo_preference_local_group' @{ gpo = $state.GpoId; group = 'Remote Desktop Users'; addMembers = @($Group); dryRun = $true; domain = $LabDomain }
+        Assert-True ($dry.dryRun -and -not $dry.changeId) 'dry run returned a changeId'
+        $g = Call 'ad_set_gpo_preference_local_group' @{ gpo = $state.GpoId; group = 'Remote Desktop Users'; addMembers = @($Group); domain = $LabDomain }
+        $u = Call 'ad_set_gpo_preference_local_user' @{ gpo = $state.GpoId; userName = $localUser; fullName = 'AdMcp E2E'; description = 'set by the lab test'; accountDisabled = $true; passwordNeverExpires = $true; domain = $LabDomain }
+        $s = Call 'ad_set_gpo_preference_service' @{ gpo = $state.GpoId; serviceName = $service; startupType = 'Disabled'; domain = $LabDomain }
+        $state.Accounts = @($g.changeId, $u.changeId, $s.changeId)
+        $lug = Call 'ad_get_gpo_preference_local_users_and_groups' @{ gpo = $state.GpoId; domain = $LabDomain }
+        $grp = @($lug.groups)
+        $usr = @($lug.users)
+        Assert-True ($grp.Count -eq 1 -and $grp[0].groupSid -eq $rdu -and $grp[0].groupName -eq 'Remote Desktop Users (built-in)' -and @($grp[0].members).Count -eq 1 -and $grp[0].members[0].sid -eq $groupSid -and $grp[0].members[0].name -like "*\$Group" -and $grp[0].members[0].action -eq 'Add') "groups: $($grp | ConvertTo-Json -Compress -Depth 5)"
+        Assert-True ($usr.Count -eq 1 -and $usr[0].userName -eq $localUser -and $usr[0].accountDisabled -and $usr[0].passwordNeverExpires -and $usr[0].fullName -eq 'AdMcp E2E' -and $usr[0].order -eq 2) "users: $($usr | ConvertTo-Json -Compress -Depth 5)"
+        $svc = @((Call 'ad_get_gpo_preference_services' @{ gpo = $state.GpoId; serviceName = $service; domain = $LabDomain }).items)
+        Assert-True ($svc.Count -eq 1 -and $svc[0].startupType -eq 'Disabled' -and $svc[0].serviceAction -eq 'NoChange' -and $svc[0].timeout -eq 30) "services: $($svc | ConvertTo-Json -Compress)"
+        $report = (Call 'ad_get_gpo_report' @{ gpo = $state.GpoId; domain = $LabDomain }).report
+        Assert-True ($report -match $rdu -and $report -match [regex]::Escape($localUser) -and $report -match $service) 'the GPMC report does not show the group, the user or the service'
+        $v = GpcState
+        Assert-True ($v.Groups -and $v.Services) "extensions: $($v | ConvertTo-Json -Compress)"
+        Expect-Error 'ad_set_gpo_preference_service' @{ gpo = $state.GpoId; serviceName = $service; domain = $LabDomain } 'Give startupType' | Out-Null
+        Expect-Error 'ad_set_gpo_preference_local_group' @{ gpo = $state.GpoId; group = "$LabDomain\$Group"; addMembers = @($Group); domain = $LabDomain } 'not a local group' | Out-Null
+        "member $($grp[0].members[0].name); client before: RDU has group=$($original.Rdu), $service=$($original.Service.StartType)/$($original.Service.Status)"
+    }
+
     Check 'the client applies the right, the option and the preferences after moving into the work OU' {
         $m = Call 'ad_move_object' @{ identity = $originalDn; targetPath = $state.Ou; domain = $LabDomain }
         $state.Moved = $true
-        WaitFor { (UserRight 'SeTimeZonePrivilege') -match [regex]::Escape($groupSid) -and (CachedLogons) -eq '11' -and (Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text -eq 'hello world' -and (IpsecAudit) -eq 'Success and Failure' } 'the GPO settings'
+        WaitFor { (UserRight 'SeTimeZonePrivilege') -match [regex]::Escape($groupSid) -and (CachedLogons) -eq '11' -and (Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text -eq 'hello world' -and (IpsecAudit) -eq 'Success and Failure' -and (RduHasGroup) -and -not (TestUser).Enabled -and (TestUser).FullName -eq 'AdMcp E2E' -and (ServiceState) -like 'Disabled/*' } 'the GPO settings'
         $p = Get-ItemProperty $prefPath
         Assert-True ($p.Count -eq 7) "Count on the client: $($p.Count)"
-        "moved ($($m.changeId)); SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) Text=[$($p.Text)] Count=$($p.Count) IPsec Driver=[$(IpsecAudit)]"
+        $lu = TestUser
+        Assert-True ($lu.Description -eq 'set by the lab test' -and $null -eq $lu.PasswordExpires) "local user: description=[$($lu.Description)] passwordExpires=[$($lu.PasswordExpires)]"
+        "moved ($($m.changeId)); SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) Text=[$($p.Text)] Count=$($p.Count) IPsec Driver=[$(IpsecAudit)] RDU has group, $localUser disabled, $service=$(ServiceState)"
+    }
+
+    Check 'the client applies a member removal, a user deletion and a service start' {
+        $g = Call 'ad_set_gpo_preference_local_group' @{ gpo = $state.GpoId; group = $rdu; removeMembers = @($Group); domain = $LabDomain }
+        $u = Call 'ad_set_gpo_preference_local_user' @{ gpo = $state.GpoId; userName = $localUser; action = 'Delete'; domain = $LabDomain }
+        $s = Call 'ad_set_gpo_preference_service' @{ gpo = $state.GpoId; serviceName = $service; startupType = 'Manual'; serviceAction = 'Start'; domain = $LabDomain }
+        $state.Accounts2 = @($g.changeId, $u.changeId, $s.changeId)
+        $members = @((Call 'ad_get_gpo_preference_local_users_and_groups' @{ gpo = $state.GpoId; domain = $LabDomain }).groups[0].members)
+        Assert-True ($members.Count -eq 1 -and $members[0].action -eq 'Remove') "members: $($members | ConvertTo-Json -Compress)"
+        WaitFor { -not (RduHasGroup) -and -not (TestUser) -and (ServiceState) -eq 'Manual/Running' } 'the second preferences'
+        "RDU has group=$(RduHasGroup), $localUser exists=$([bool](TestUser)), $service=$(ServiceState)"
     }
 
     Check 'rollback of all: template, preferences and extensions removed, the client gets its values back' {
+        # Newest first: each rollback checks that its items are still the ones its change left.
+        $accounts = @(@($state.Accounts) + @($state.Accounts2) | Where-Object { $_ })
+        [array]::Reverse($accounts)
+        foreach ($id in $accounts) { Rollback $id | Out-Null }
         Rollback $state.Audit | Out-Null
         foreach ($id in $state.Prefs[1], $state.Prefs[0]) { Rollback $id | Out-Null }
         Rollback $state.Option | Out-Null
         Rollback $state.Right | Out-Null
         $s = Settings
         $items = @((Call 'ad_get_gpo_preference_registry' @{ gpo = $state.GpoId; domain = $LabDomain }).items)
+        $lug = Call 'ad_get_gpo_preference_local_users_and_groups' @{ gpo = $state.GpoId; domain = $LabDomain }
+        $svc = @((Call 'ad_get_gpo_preference_services' @{ gpo = $state.GpoId; domain = $LabDomain }).items)
         $v = GpcState
         Assert-True (-not $s.configured -and -not $v.Security -and $items.Count -eq 0 -and -not $v.Preferences -and -not $v.Audit) "after rollback: configured=$($s.configured) security=$($v.Security) items=$($items.Count) preferences=$($v.Preferences) audit=$($v.Audit)"
+        Assert-True (@($lug.groups).Count -eq 0 -and @($lug.users).Count -eq 0 -and $svc.Count -eq 0 -and -not $v.Groups -and -not $v.Services) "after rollback: groups=$(@($lug.groups).Count) users=$(@($lug.users).Count) services=$($svc.Count) groupsExt=$($v.Groups) servicesExt=$($v.Services)"
         WaitFor { (UserRight 'SeTimeZonePrivilege') -eq $original.TimeZone -and (CachedLogons) -eq $original.Cache -and (IpsecAudit) -eq $original.Audit } 'its previous values'
         "SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) IPsec Driver=[$(IpsecAudit)] preference values stay: Text=[$((Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text)] version DS=$($v.Ds) SYSVOL=$($v.Sysvol)"
     }
@@ -302,8 +371,13 @@ finally {
         Write-Warning "Cleanup: SeTimeZonePrivilege put back to [$($original.TimeZone)]"
     }
     if ((CachedLogons) -ne $original.Cache) { Set-ItemProperty $winlogon -Name CachedLogonsCount -Value $original.Cache; Write-Warning "Cleanup: CachedLogonsCount put back to $($original.Cache)" }
-    # Preference values stay on a client after the GPO stops applying: the test key goes.
+    # Preference values stay on a client after the GPO stops applying: the test key, the test account, the membership and the service go back.
     if (Test-Path $prefPath) { Remove-Item $prefPath -Recurse }
+    if (TestUser) { Remove-LocalUser $localUser; Write-Warning "Cleanup: deleted the local user $localUser" }
+    if ((RduHasGroup) -and -not $original.Rdu) { Remove-LocalGroupMember -SID $rdu -Member $groupSid; Write-Warning "Cleanup: removed $Group from Remote Desktop Users" }
+    $svcNow = Get-Service $service
+    if ($svcNow.StartType -ne $original.Service.StartType) { Set-Service $service -StartupType $original.Service.StartType; Write-Warning "Cleanup: $service startup type put back to $($original.Service.StartType)" }
+    if ($original.Service.Status -eq 'Stopped' -and (Get-Service $service).Status -ne 'Stopped') { Stop-Service $service -Force; Write-Warning "Cleanup: stopped $service" }
     if ((IpsecAudit) -ne $original.Audit) {
         $success = if ($original.Audit -match 'Success') { 'enable' } else { 'disable' }
         $failure = if ($original.Audit -match 'Failure') { 'enable' } else { 'disable' }
