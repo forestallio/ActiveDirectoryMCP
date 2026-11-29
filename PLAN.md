@@ -1,6 +1,6 @@
 # ActiveDirectoryMCP — Mimari ve Geliştirme Planı
 
-> Durum: **v0.4** (2026-11-29). v0.3'ten farkı: Faz 2 uygulandı; edit/rollback ayrıntıları uygulamaya göre güncellendi (§6.4, §6.6, §7.2, §11). v0.3: MCP karar vermeyen bir veri/edit katmanına indirildi (§2 #13–19); kapsam yalnızca MCP sunucusu + rollback; dağıtım yalnızca kaynak kod (§12).
+> Durum: **v0.5** (2026-11-29). v0.4'ten farkı: Faz 3 tamamlandı (README kurulum kılavuzu, üretilen tool referansı `docs/tools.md`, §11, §12.3). v0.4: Faz 2 uygulandı; edit/rollback ayrıntıları uygulamaya göre güncellendi (§6.4, §6.6, §7.2, §11). v0.3: MCP karar vermeyen bir veri/edit katmanına indirildi (§2 #13–19); kapsam yalnızca MCP sunucusu + rollback; dağıtım yalnızca kaynak kod (§12).
 > Proje adı: **ActiveDirectoryMCP** (2026-11-29). Teknik kısa önek `admcp` (ortam değişkenleri `ADMCP__*`, resource URI'leri `admcp://`).
 > Lisans: **Apache-2.0**, açık kaynak. Versiyon kontrolü önce yerel git, sonra GitLab.
 
@@ -313,7 +313,7 @@ Faz 0'da lab'da hazırlanacaklar:
 | **0 — Repo + lab hazırlığı + spike'lar** | Git deposu ve açık kaynak iskeleti (§12). Lab hazırlığı (§9). Spike'lar: (1) .NET 10 + `ModelContextProtocol` 2.x stdio "hello" tool'u Inspector'da ve Claude Code'da görünüyor; (2) `Microsoft.PowerShell.SDK` 7.6 runspace'inde `ActiveDirectory` ve `GroupPolicy` yükleniyor, `NoLanguage` modu, `Get-ADGroupMember -Recursive` büyük grup/FSP davranışı ve `nTSecurityDescriptor` okuması denendi; (3) self-contained publish → yönetim sunucusunda (.NET yok) çalışıyor, single-file dahil | `docs/spikes.md`'de her spike için sonuç ve go/no-go |
 | **1 — Arama/detay çekirdeği** ✅ (2026-11-29) | Solution iskeleti, config, stderr loglama, audit log, executor, DTO eşleme, §7.1 tool'ları, `admcp://config/effective`, birim testler | Yönetim sunucusunda Claude Code'dan tüm §7.1 tool'ları çalışıyor, testler yeşil. **Sonuç:** 15 tool + resource; 41 birim testi yeşil; lab duman testi 22/22 (trust'lı forest ve GC dahil); Claude Code çok-tool'lu soruyu doğru yanıtladı |
 | **2 — Edit + rollback** ✅ (2026-11-29) | Edit katmanı (§6.3), değişiklik kaydı, rollback (§6.4), §7.2 tool'ları, `admcp://changes` | Her edit tool'u lab'da uygulanıp `ad_rollback_change` ile geri alınabiliyor; silme + geri yükleme çalışıyor; testler yeşil. **Sonuç:** 13 edit/değişiklik tool'u + `admcp://changes/{changeId}` (yalnızca ReadWrite); 57 birim testi yeşil; lab edit testi 26/26 (trust'lı forest'tan FSP üyeliği, Recycle Bin, korumalı OU, rollback'in rollback'i dahil); duman testi 22/22; Claude Code dryRun → oluştur → değiştir → iki rollback akışını doğru yürüttü |
-| **3 — README** | Kaynaktan derleme ve self-contained publish, istemci config örnekleri (Claude Desktop, Claude Code, VS Code, Cursor), konfigürasyon ve tool referansı, verinin LLM sağlayıcısına gittiği notu | Temiz bir makinede README'deki adımlarla kaynaktan derleyip kurulum |
+| **3 — README** ✅ (2026-11-29) | Kaynaktan derleme ve self-contained publish, istemci config örnekleri (Claude Desktop, Claude Code, VS Code, Cursor), konfigürasyon ve tool referansı, verinin LLM sağlayıcısına gittiği notu | Temiz bir makinede README'deki adımlarla kaynaktan derleyip kurulum. **Sonuç:** README kurulum kılavuzu (gereksinimler, derleme, dört istemci, konfigürasyon tablosu, domain/forest, loglar, veri ve prompt injection notu, sorun giderme, güncelleme/kaldırma); `docs/tools.md` sunucunun `tools/list` çıktısından `scripts/Update-ToolReference.ps1` ile üretilir. .NET'siz yönetim sunucusunda README adımları birebir izlendi: `winget` ile SDK 10.0.404, klon, `dotnet publish` (54 sn, 132 MB), birim testleri 57/57, duman testi 22/22, edit testi 26/26, `claude mcp add` → bağlandı ve doğru yanıt, `claude mcp remove`. Claude Desktop, VS Code ve Cursor config'leri resmi dokümanlara göre yazıldı, lab'da denenmedi |
 
 ---
 
@@ -334,7 +334,8 @@ Faz 0'da lab'da hazırlanacaklar:
 - **Binary dağıtılmaz, kod imzalama yok** (2026-11-29). `vX.Y.Z` tag'i → GitLab Release: kaynak arşivleri + sürüm notları.
 - Kullanıcı README'deki adımla kendisi derler: `dotnet publish -c Release -r win-x64 --self-contained` → klasör (yönetim makinesinde .NET gerekmez; ~130 MB). Single-file önerilmez: içerik açıkta kalır ya da çalışırken `%TEMP%`'e açılır (spike 3).
 - CI her commit'te derleyip testleri çalıştırır; ürettiği çıktılar yalnızca doğrulama içindir, yayımlanmaz.
-- Website yoktur; doküman README'dir (§2 #1).
+- Website yoktur; doküman README'dir (§2 #1). Tool referansı `docs/tools.md`, elle değil `scripts/Update-ToolReference.ps1` ile üretilir.
+- README'deki `git clone <repository URL>` yer tutucusu GitLab'a taşınınca gerçek adresle değiştirilir.
 
 ---
 
