@@ -20,6 +20,14 @@ public sealed class ActiveDirectoryMcpOptions
     public LimitOptions Limits { get; set; } = new();
 
     public AuditOptions Audit { get; set; } = new();
+
+    public ChangeLogOptions Changes { get; set; } = new();
+}
+
+public sealed class ChangeLogOptions
+{
+    /// <summary>Folder for one JSON file per change (used by ad_rollback_change). Environment variables are expanded.</summary>
+    public string Path { get; set; } = "%LOCALAPPDATA%\\ActiveDirectoryMCP\\changes";
 }
 
 public sealed class DomainProfile

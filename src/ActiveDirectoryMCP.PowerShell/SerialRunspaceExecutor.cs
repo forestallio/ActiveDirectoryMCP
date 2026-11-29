@@ -126,7 +126,7 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         }
 
         _logger.LogDebug("{Command} returned {Count} objects in {Ms} ms", command, output.Count, started.ElapsedMilliseconds);
-        return output.Select(o => PsValueConverter.ToRecord(o, command.TrimLargeValues)).ToList();
+        return output.Select(o => PsValueConverter.ToRecord(o, command.TrimLargeValues, command.PreserveTypes)).ToList();
     }
 
     private Runspace EnsureRunspace()

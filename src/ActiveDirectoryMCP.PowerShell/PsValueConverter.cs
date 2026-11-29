@@ -18,12 +18,12 @@ public static class PsValueConverter
         "PropertyNames", "AddedProperties", "RemovedProperties", "ModifiedProperties", "PropertyCount",
     };
 
-    public static AdRecord ToRecord(PSObject item, bool trim)
+    public static AdRecord ToRecord(PSObject item, bool trim, bool preserveTypes = false)
     {
         var baseObject = item.BaseObject;
         if (IsScalar(baseObject))
         {
-            return new AdRecord { ["Value"] = ConvertValue(baseObject, trim, depth: 0) };
+            return new AdRecord { ["Value"] = ConvertValue(baseObject, trim, depth: 0, preserveTypes) };
         }
 
         var record = new AdRecord();
@@ -44,26 +44,28 @@ public static class PsValueConverter
                 continue;
             }
 
-            record[property.Name] = ConvertValue(value, trim, depth: 0);
+            record[property.Name] = ConvertValue(value, trim, depth: 0, preserveTypes);
         }
 
         return record;
     }
 
-    public static object? ConvertValue(object? value, bool trim, int depth)
+    public static object? ConvertValue(object? value, bool trim, int depth, bool preserveTypes = false)
     {
         switch (value)
         {
             case null:
                 return null;
             case PSObject ps:
-                return ps.BaseObject is PSCustomObject ? ToRecord(ps, trim) : ConvertValue(ps.BaseObject, trim, depth);
+                return ps.BaseObject is PSCustomObject ? ToRecord(ps, trim, preserveTypes) : ConvertValue(ps.BaseObject, trim, depth, preserveTypes);
             case string s:
                 return s;
             case bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal:
                 return value;
             case DateTime dt:
-                return dt.Kind == DateTimeKind.Unspecified ? dt : new DateTimeOffset(dt);
+                return preserveTypes || dt.Kind == DateTimeKind.Unspecified ? dt : new DateTimeOffset(dt);
+            case byte[] raw when preserveTypes:
+                return raw;
             case DateTimeOffset or Guid:
                 return value;
             case TimeSpan ts:
@@ -74,6 +76,8 @@ public static class PsValueConverter
                 return sid.Value;
             case NTAccount account:
                 return account.Value;
+            case ObjectSecurity security when preserveTypes:
+                return security.GetSecurityDescriptorBinaryForm();
             case ObjectSecurity security:
                 return security.GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access);
             case byte[] bytes:
@@ -84,7 +88,7 @@ public static class PsValueConverter
                 var map = new AdRecord();
                 foreach (DictionaryEntry entry in dictionary)
                 {
-                    map[Convert.ToString(entry.Key, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty] = ConvertValue(entry.Value, trim, depth + 1);
+                    map[Convert.ToString(entry.Key, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty] = ConvertValue(entry.Value, trim, depth + 1, preserveTypes);
                 }
 
                 return map;
@@ -96,7 +100,7 @@ public static class PsValueConverter
                     count++;
                     if (!trim || list.Count < TrimmedValueCount)
                     {
-                        list.Add(ConvertValue(element, trim, depth + 1));
+                        list.Add(ConvertValue(element, trim, depth + 1, preserveTypes));
                     }
                 }
 

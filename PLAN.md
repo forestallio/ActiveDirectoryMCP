@@ -1,6 +1,6 @@
 # ActiveDirectoryMCP — Mimari ve Geliştirme Planı
 
-> Durum: **Taslak v0.3** (2026-11-29). v0.2'den farkı: MCP karar vermeyen bir veri/edit katmanına indirildi (§2 #13–19); kapsam yalnızca MCP sunucusu + rollback; dağıtım yalnızca kaynak kod (§12).
+> Durum: **v0.4** (2026-11-29). v0.3'ten farkı: Faz 2 uygulandı; edit/rollback ayrıntıları uygulamaya göre güncellendi (§6.4, §6.6, §7.2, §11). v0.3: MCP karar vermeyen bir veri/edit katmanına indirildi (§2 #13–19); kapsam yalnızca MCP sunucusu + rollback; dağıtım yalnızca kaynak kod (§12).
 > Proje adı: **ActiveDirectoryMCP** (2026-11-29). Teknik kısa önek `admcp` (ortam değişkenleri `ADMCP__*`, resource URI'leri `admcp://`).
 > Lisans: **Apache-2.0**, açık kaynak. Versiyon kontrolü önce yerel git, sonra GitLab.
 
@@ -164,7 +164,8 @@ Repoda yalnızca örnek config bulunur; ortama özel dosyalar (`appsettings.loca
       "DefaultPageSize": 50,
       "CommandTimeoutSeconds": 60
     },
-    "Audit": { "Enabled": true, "Path": "%LOCALAPPDATA%\\ActiveDirectoryMCP\\audit" }
+    "Audit": { "Enabled": true, "Path": "%LOCALAPPDATA%\\ActiveDirectoryMCP\\audit" },
+    "Changes": { "Path": "%LOCALAPPDATA%\\ActiveDirectoryMCP\\changes" }   // değişiklik kaydı (rollback), §6.6
   }
 }
 ```
@@ -206,7 +207,8 @@ Her edit tool'u:
 | Geri yükleme | Nesne yeniden silinir |
 | Taşıma / yeniden adlandırma | Eski konuma / ada döner |
 | Grup üyeliği ekleme / çıkarma | Ters yönde çıkarma / ekleme |
-| Enable / disable, son kullanma tarihi | Önceki duruma döner |
+| Enable / disable, son kullanma tarihi | Kayıttaki önceki duruma döner (ters eylem değil: zaten etkin bir hesabı "enable" etmenin rollback'i hesabı devre dışı bırakmaz); son kullanma tarihi ham `accountExpires` değeriyle geri yazılır |
+| Korumalı nesne (ProtectedFromAccidentalDeletion) | Oluşturmanın rollback'i korumayı kaldırıp siler; `removeProtection` ile yapılan silmenin rollback'i geri yükleyip korumayı yeniden koyar |
 | Unlock, parola sıfırlama | **Geri alınamaz** (eski kilit/parola bilinmez); tool bunu açıkça bildirir |
 
 Hedefin şu anki hali kayıttaki "sonraki" halden farklıysa (değişiklikten sonra başka biri değiştirmiş), rollback uygulamaz; farkı döner. `force=true` ile yine de uygulanır. Bu bir yetki kararı değil, veri tutarlılığı kontrolüdür.
@@ -215,7 +217,8 @@ Hedefin şu anki hali kayıttaki "sonraki" halden farklıysa (değişiklikten so
 `ad_reset_password` verilen parolayı kullanır; verilmezse kriptografik rastgele üretir ve **sonuçta döner**. "Sonraki oturumda değiştir" opsiyoneldir.
 
 ### 6.6 Değişiklik kaydı ve audit
-- `%LOCALAPPDATA%\ActiveDirectoryMCP\audit\audit-YYYYMMDD.jsonl`: zaman, Windows kimliği, tool, argümanlar, sonuç özeti, `changeId`, hedef GUID, önceki/sonraki değerler, süre, hata. Rollback bu kayıtları okur; süreç yeniden başlasa da çalışır.
+- Değişiklik kaydı: `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\<changeId>.json` (config: `Changes:Path`), değişiklik başına bir dosya: zaman, Windows kimliği, tool, işlem, domain, pinlenmiş DC, hedef GUID ve DN, **tipli** önceki/sonraki değerler (`{"t":"s|i|n|b|d|g|x","v":..}`; tarih ve binary aynen geri yazılabilsin diye), ters işlem için ayrıntılar, `reversible`, `rollbackOf` / `rolledBackBy`. Rollback bu kayıtları okur; süreç yeniden başlasa da çalışır. Parolalar kaydedilmez.
+- Audit: `%LOCALAPPDATA%\ActiveDirectoryMCP\audit\audit-YYYYMMDD.jsonl`: zaman, Windows kimliği, tool, argümanlar (adı `password` içeren argümanların değeri `***`), hata, süre, `changeId`.
 - Hash zinciri yok: aynı kullanıcı dosyayı yeniden yazabildiği için kurcalama tespiti sağlamaz. Kalıcı kayıt AD tarafındadır (4738, 4728, 5136…).
 
 ### 6.7 Veri gizliliği
@@ -248,12 +251,12 @@ Hepsi `dryRun` destekler ve önceki/sonraki değerleri döner (§6.3).
 |---|---|---|
 | `ad_create_user` / `ad_create_group` / `ad_create_ou` | Nesne oluşturma | `New-ADUser`, `New-ADGroup`, `New-ADOrganizationalUnit` |
 | `ad_set_attributes` | Herhangi bir attribute için replace / add / remove / clear | `Set-ADObject` |
-| `ad_set_account_state` | Enable / disable / unlock / son kullanma tarihi | `Enable-ADAccount`, `Disable-ADAccount`, `Unlock-ADAccount`, `Set-ADAccountExpiration` |
-| `ad_reset_password` | Parola sıfırlama (§6.4) | `Set-ADAccountPassword`, `Set-ADUser -ChangePasswordAtLogon` |
-| `ad_set_group_membership` | Üye ekleme/çıkarma | `Add-ADGroupMember`, `Remove-ADGroupMember` |
+| `ad_set_account_state` | Enable / disable / unlock / son kullanma tarihi ayarlama-temizleme | `Enable-ADAccount`, `Disable-ADAccount`, `Unlock-ADAccount`, `Set-ADAccountExpiration`, `Clear-ADAccountExpiration` |
+| `ad_reset_password` | Parola sıfırlama (§6.5) | `Set-ADAccountPassword -Reset`, `Set-ADUser -ChangePasswordAtLogon`, `Unlock-ADAccount` |
+| `ad_set_group_membership` | Üye ekleme/çıkarma; zaten istenen durumdaki üyeler atlanır ve bildirilir; başka forest'taki üye `<SID=...>` ile eklenir (FSP) | `Set-ADObject -Add/-Remove @{member=...}` (FSP ve büyük gruplarla tutarlı; `Add-ADGroupMember` yerine) |
 | `ad_move_object` / `ad_rename_object` | Taşıma, yeniden adlandırma | `Move-ADObject`, `Rename-ADObject` |
-| `ad_delete_object` | Silme (konteynerler için açık `recursive` parametresi) | `Remove-ADObject` |
-| `ad_restore_object` | Recycle Bin'den geri yükleme | `Restore-ADObject` |
+| `ad_delete_object` | Silme (konteynerler için açık `recursive`; korumalı nesne için açık `removeProtection` parametresi, verilmezse AD hatası + açıklama) | `Remove-ADObject`, `Set-ADObject -ProtectedFromAccidentalDeletion` |
+| `ad_restore_object` | Recycle Bin'den geri yükleme (objectGUID veya son bilinen ad; `newName`, `targetPath`) | `Restore-ADObject` |
 | `ad_rollback_change` | MCP'nin yaptığı bir değişikliği geri alma (§6.4) | değişiklik kaydı + yukarıdaki cmdlet'ler |
 | `ad_list_changes` | Bu makinedeki değişiklik kayıtları (önceki/sonraki değerler, rollback durumu) | yerel değişiklik kaydı |
 
@@ -297,7 +300,7 @@ Faz 0'da lab'da hazırlanacaklar:
 ## 10. Test stratejisi
 - **Birim (AD gerektirmez):** Sahte executor ile parametre bağlama, kimlik çözme, limitler, `dryRun` farkı, önceki/sonraki okuma, değişiklik kaydı, her işlem türü için ters işlem üretimi ve çakışma (`force`) davranışı, DTO eşleme, hata eşleme, RFC 4515 escape.
 - **Entegrasyon (lab):** Her tool test OU'sundaki seed verisine karşı; her edit uygulanıp `ad_rollback_change` ile geri alınabiliyor mu; silme + geri yükleme; büyük grup ve FSP davranışı; yetkisiz hesapla AD hatasının doğru dönmesi.
-- **Protokol:** MCP Inspector (`npx @modelcontextprotocol/inspector`), ardından gerçek istemciler (yönetim sunucusunda Claude Code). `tests/lab/Invoke-SmokeTest.ps1`: Inspector CLI ile her tool'u seed verisine karşı çağırıp PASS/FAIL raporlar.
+- **Protokol:** MCP Inspector (`npx @modelcontextprotocol/inspector`), ardından gerçek istemciler (yönetim sunucusunda Claude Code). `tests/lab/Invoke-SmokeTest.ps1`: Inspector CLI ile her read-only tool'u seed verisine karşı çağırıp PASS/FAIL raporlar. `tests/lab/Invoke-EditTest.ps1`: sunucuyu ReadWrite modda tek süreç olarak başlatıp stdio üzerinden JSON-RPC konuşur; test OU'su altında bir çalışma OU'su açar, her edit tool'unu uygular ve geri alır, sonunda her şeyi rollback ile kaldırır.
 - **CI:** Şimdilik yerelde `dotnet build` + `dotnet test --solution ActiveDirectoryMCP.slnx` (Microsoft.Testing.Platform, `global.json`). GitLab'a taşındıktan sonra GitLab CI (Windows runner): build + birim testler (AD yok), SAST, Dependency Scanning.
 - **Çoklu domain:** Child domain ve forest trust senaryoları lab'da test edilir (GC araması, `domain` parametresi, trust bilgisi).
 
@@ -309,7 +312,7 @@ Faz 0'da lab'da hazırlanacaklar:
 |---|---|---|
 | **0 — Repo + lab hazırlığı + spike'lar** | Git deposu ve açık kaynak iskeleti (§12). Lab hazırlığı (§9). Spike'lar: (1) .NET 10 + `ModelContextProtocol` 2.x stdio "hello" tool'u Inspector'da ve Claude Code'da görünüyor; (2) `Microsoft.PowerShell.SDK` 7.6 runspace'inde `ActiveDirectory` ve `GroupPolicy` yükleniyor, `NoLanguage` modu, `Get-ADGroupMember -Recursive` büyük grup/FSP davranışı ve `nTSecurityDescriptor` okuması denendi; (3) self-contained publish → yönetim sunucusunda (.NET yok) çalışıyor, single-file dahil | `docs/spikes.md`'de her spike için sonuç ve go/no-go |
 | **1 — Arama/detay çekirdeği** ✅ (2026-11-29) | Solution iskeleti, config, stderr loglama, audit log, executor, DTO eşleme, §7.1 tool'ları, `admcp://config/effective`, birim testler | Yönetim sunucusunda Claude Code'dan tüm §7.1 tool'ları çalışıyor, testler yeşil. **Sonuç:** 15 tool + resource; 41 birim testi yeşil; lab duman testi 22/22 (trust'lı forest ve GC dahil); Claude Code çok-tool'lu soruyu doğru yanıtladı |
-| **2 — Edit + rollback** | Edit katmanı (§6.3), değişiklik kaydı, rollback (§6.4), §7.2 tool'ları, `admcp://changes` | Her edit tool'u lab'da uygulanıp `ad_rollback_change` ile geri alınabiliyor; silme + geri yükleme çalışıyor; testler yeşil |
+| **2 — Edit + rollback** ✅ (2026-11-29) | Edit katmanı (§6.3), değişiklik kaydı, rollback (§6.4), §7.2 tool'ları, `admcp://changes` | Her edit tool'u lab'da uygulanıp `ad_rollback_change` ile geri alınabiliyor; silme + geri yükleme çalışıyor; testler yeşil. **Sonuç:** 13 edit/değişiklik tool'u + `admcp://changes/{changeId}` (yalnızca ReadWrite); 57 birim testi yeşil; lab edit testi 26/26 (trust'lı forest'tan FSP üyeliği, Recycle Bin, korumalı OU, rollback'in rollback'i dahil); duman testi 22/22; Claude Code dryRun → oluştur → değiştir → iki rollback akışını doğru yürüttü |
 | **3 — README** | Kaynaktan derleme ve self-contained publish, istemci config örnekleri (Claude Desktop, Claude Code, VS Code, Cursor), konfigürasyon ve tool referansı, verinin LLM sağlayıcısına gittiği notu | Temiz bir makinede README'deki adımlarla kaynaktan derleyip kurulum |
 
 ---

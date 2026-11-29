@@ -21,8 +21,9 @@ tests/lab/lab.config.json
 .env
 .env.*
 
-# Runtime output
-audit/
+# Runtime output (root only: a bare 'audit/' also matches src/**/Audit on case-insensitive Windows)
+/audit/
+/changes/
 *.log
 
 # Keys and certificates

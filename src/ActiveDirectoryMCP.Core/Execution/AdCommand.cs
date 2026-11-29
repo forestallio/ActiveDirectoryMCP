@@ -20,6 +20,15 @@ public sealed class AdCommand
     /// <summary>When set, large binary and multi-valued attribute values are summarized instead of returned in full.</summary>
     public bool TrimLargeValues { get; private set; }
 
+    /// <summary>When set, binary values stay byte[] and dates stay DateTime, so they can be written back unchanged (rollback snapshots).</summary>
+    public bool PreserveTypes { get; private set; }
+
+    public AdCommand Typed()
+    {
+        PreserveTypes = true;
+        return this;
+    }
+
     public static AdCommand Create(string name)
     {
         if (!AdCmdlets.IsAllowed(name))

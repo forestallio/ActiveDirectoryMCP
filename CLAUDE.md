@@ -9,11 +9,12 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 - **PLAN.md tek doğruluk kaynağıdır.** Bir karar değişirse önce PLAN.md'yi güncelle.
 
 ## Mevcut durum (2026-11-29)
-- Planlama tamamlandı: PLAN.md v0.3 (2026-11-29: MCP karar vermez, kapsam yalnızca MCP + rollback, yalnızca kaynak kod dağıtımı). Yerel git deposu (`main`), repo iskeleti commit edildi; uygulama kodu yok. GitLab'a daha sonra taşınacak.
+- Planlama: PLAN.md v0.4 (2026-11-29: MCP karar vermez, kapsam yalnızca MCP + rollback, yalnızca kaynak kod dağıtımı). Yerel git deposu (`main`); GitLab'a daha sonra taşınacak.
 - Geliştirme **T3 makinesinde** yapılır (derleme + birim test). T3 domain üyesi değil, lab ağına doğrudan yolu yok.
 - Lab'da ActiveDirectoryMCP'ye ayrılmış, iki ağa bağlı bir **yönetim sunucusu** var (domain üyesi, RSAT, Node, Git, Claude Code). T3'ten WinRM run-as uç noktası ve RDP ile doğrudan erişilir; entegrasyon ve uçtan uca testler orada koşar (PLAN §9). Lab'a özgü ad/IP/erişim ayrıntıları repoda değil, yerel notlardadır.
 - Faz 0 tamamlandı: spike 1–3 GO ([docs/spikes.md](docs/spikes.md)), lab seed'i (`tests/lab/Seed-Lab.ps1`).
-- Faz 1 tamamlandı (2026-11-29): `src/` altında Core / PowerShell / Server, 15 read-only tool + `admcp://config/effective`, 41 birim testi, lab duman testi 22/22, Claude Code uçtan uca. Sıradaki: **Faz 2 (edit + rollback)**.
+- Faz 1 tamamlandı (2026-11-29): `src/` altında Core / PowerShell / Server, 15 read-only tool + `admcp://config/effective`, 41 birim testi, lab duman testi 22/22, Claude Code uçtan uca.
+- Faz 2 tamamlandı (2026-11-29): `Server/Edit/EditEngine.cs` (önceki hal → dryRun/uygula → sonraki hal → `Core/Changes/ChangeStore` kaydı; rollback ters işlemi aynı metotlardan geçirir), `Tools/EditTools.cs` (11 edit tool'u), `Tools/ChangeTools.cs` (`ad_rollback_change`, `ad_list_changes`, `admcp://changes/{changeId}`); hepsi yalnızca ReadWrite modda kayıtlı. 57 birim testi, lab edit testi 26/26 (`tests/lab/Invoke-EditTest.ps1`), Claude Code uçtan uca. Sıradaki: **Faz 3 (README)**.
 
 ## Özet kararlar (detay: PLAN.md §2)
 - Ürün **yalnızca bir yerel stdio MCP sunucusu**: arama/detay + edit + rollback. Website, CLI modları, export, raporlar, güvenlik kontrolleri yok.
@@ -45,6 +46,8 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 - PowerShell yürütme: **tek runspace, seri**; `CreateDefault2()` + SDK'nın yerleşik modülleri publish'te `$PSHOME\Modules`'a kopyalanır; `GroupPolicy` `-SkipEditionCheck` ile native; `NoLanguage`; `ADPS_LoadDefaultDrive=0` (spike 2).
 - `nTSecurityDescriptor` `DirectoryObjectSecurity` API'siyle okunur; PSObject üzerindeki `Access`/`Sddl` boş gelir.
 - Derleme ve test: `dotnet build ActiveDirectoryMCP.slnx`, `dotnet test --solution ActiveDirectoryMCP.slnx` (xUnit v3 + Microsoft.Testing.Platform; `global.json` `test.runner`). Lab testi: sunucuyu `dotnet publish -c Release -r win-x64 --self-contained` ile yayınla, yönetim sunucusuna kopyala, `tests/lab/Invoke-SmokeTest.ps1` çalıştır.
+- Edit tool'larında hedef her zaman önce GUID'e çözülür; motor yalnızca GUID ile çalışır (araya giren taşıma/yeniden adlandırma rollback'i bozmaz). Rollback snapshot'ları `AdCommand.Typed()` ile okunur (tarih/binary/güvenlik tanımlayıcısı tipini korur).
+- Lab edit testi: `Invoke-EditTest.ps1 -ServerExe ... -LabDomain ... -TrustedDomain ...` yönetim sunucusunda; test OU'sunun altında `admcp-e2e-ou-<saat>` açar ve sonunda rollback'lerle kaldırır.
 - Tool sonuç tipleri null alanlarıyla serileştirilir (`DefaultIgnoreCondition = Never`) ve `tools/list` şemaları `SchemaPortability` ile sadeleştirilir; yeni tool'lar da `WithTools<T>(toolJson)` ile eklenmeli.
 - Inspector CLI her çağrıda yeni sunucu süreci başlatır: cursor gibi süreç içi durum Inspector testlerinde ikinci çağrıya taşınmaz.
 - Lab makinelerinde yalnızca Windows PowerShell 5.1 var (.NET runtime ve pwsh yok): ActiveDirectoryMCP paketi self-contained olmalı.

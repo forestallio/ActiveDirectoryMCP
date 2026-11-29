@@ -50,6 +50,7 @@ public sealed class ConfigResources
                 configuredDomains = _options.Domains,
                 limits = _options.Limits,
                 audit = new { _options.Audit.Enabled, folder = _audit.Folder },
+                changes = new { folder = Environment.ExpandEnvironmentVariables(_options.Changes.Path) },
             },
             Json);
     }
