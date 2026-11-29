@@ -598,6 +598,7 @@ public sealed partial class EditEngine
             case ChangeOperations.GpoRegistry:
             case ChangeOperations.GpoSecurity:
             case ChangeOperations.GpoPreference:
+            case ChangeOperations.GpoAudit:
                 if (!exists)
                 {
                     problems.Add("the GPO no longer exists");
@@ -613,6 +614,10 @@ public sealed partial class EditEngine
                 {
                     var now = await PermissionSnapshotAsync(t, id, record.Details["trustee"]!.GetValue<string>(), record.Details["trusteeType"]!.GetValue<string>(), ct).ConfigureAwait(false);
                     Compare(record.After, now, "permission", problems);
+                }
+                else if (record.Operation == ChangeOperations.GpoAudit)
+                {
+                    problems.AddRange(await CheckGpoAuditAsync(t, record, ct).ConfigureAwait(false));
                 }
                 else if (record.Operation == ChangeOperations.GpoPreference)
                 {

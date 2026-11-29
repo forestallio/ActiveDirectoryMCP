@@ -1,17 +1,18 @@
 <#
 .SYNOPSIS
-    End-to-end test of the GPO security settings and registry preference tools in a lab domain, with this computer as the Group Policy client.
+    End-to-end test of the GPO security settings, registry preference and advanced audit policy tools in a lab domain, with this computer as the
+    Group Policy client.
 
 .DESCRIPTION
     Starts the server in ReadWrite mode, pinned to the domain controller this computer uses for Group Policy, and talks MCP JSON-RPC to it
     over stdio (scripts/McpStdioClient.ps1). Creates a work OU below the seeded test OU and a GPO named admcp-e2e-sec-<time> linked to it,
     sets a user right, a security option, a restricted group, an account policy and two registry preferences (one a string with a space, which
-    Set-GPPrefRegistryValue would cut), and checks them in the server's own read tools and in the GPMC report. Restricted groups and the account policy are rolled back before the client sees them. Then it moves this computer into the
+    Set-GPPrefRegistryValue would cut) and one advanced audit subcategory, and checks them in the server's own read tools and in the GPMC report. Restricted groups and the account policy are rolled back before the client sees them. Then it moves this computer into the
     work OU (ad_move_object), runs gpupdate until the user right, the security option and the preferences are applied, rolls them back and
     waits until the computer has its previous values again (preference values stay on a client, so the test deletes its test key), and removes everything with one ad_rollback_changes call for the server session.
 
-    Only harmless settings reach the client: an extra group in SeTimeZonePrivilege, the number of cached logons (10 -> 11) and two values under
-    HKLM\Software\AdMcpE2EPref. Whatever happens, the computer is moved back to where it was and the values are put back or removed. Run on the lab management machine as an account that
+    Only harmless settings reach the client: an extra group in SeTimeZonePrivilege, the number of cached logons (10 -> 11), two values under
+    HKLM\Software\AdMcpE2EPref and auditing of the IPsec Driver subcategory. Whatever happens, the computer is moved back to where it was and the values are put back or removed. Run on the lab management machine as an account that
     can create GPOs and move this computer.
 
 .EXAMPLE
@@ -41,6 +42,8 @@ $winlogon = 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $prefKey = 'HKLM\Software\AdMcpE2EPref'
 $prefPath = 'HKLM:\Software\AdMcpE2EPref'
 $prefCse = '{B087BE9D-ED37-454F-AF9C-04291E351182}'
+$auditCse = '{F3CCC681-B74C-4060-9F26-CD84525DCA2A}'
+$auditSub = '{0CCE9213-69AE-11D9-BED3-505054503030}'
 
 function Check([string]$Name, [scriptblock]$Body) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -88,6 +91,8 @@ function UserRight([string]$Name) {
 
 function CachedLogons { "$((Get-ItemProperty $winlogon).CachedLogonsCount)" }
 
+function IpsecAudit { (auditpol /get /subcategory:$auditSub /r | ConvertFrom-Csv).'Inclusion Setting' }
+
 # gpupdate until the condition holds: replication of the computer's move and of SYSVOL may take a moment.
 function WaitFor([scriptblock]$Condition, [string]$What) {
     $deadline = (Get-Date).AddSeconds($ApplyTimeoutSeconds)
@@ -102,7 +107,7 @@ function WaitFor([scriptblock]$Condition, [string]$What) {
 function GpcState {
     $o = Get-ADObject "CN={$($state.GpoId)},CN=Policies,CN=System,$domainDn" -Properties versionNumber, gPCMachineExtensionNames -Server $dc
     $g = Get-GPO -Guid $state.GpoId -Domain $LabDomain -Server $dc
-    [pscustomobject]@{ Security = "$($o.gPCMachineExtensionNames)" -like "*$securityCse*"; Preferences = "$($o.gPCMachineExtensionNames)" -like "*$prefCse*"; Ds = $g.Computer.DSVersion; Sysvol = $g.Computer.SysvolVersion }
+    [pscustomobject]@{ Security = "$($o.gPCMachineExtensionNames)" -like "*$securityCse*"; Preferences = "$($o.gPCMachineExtensionNames)" -like "*$prefCse*"; Audit = "$($o.gPCMachineExtensionNames)" -like "*$auditCse*"; Ds = $g.Computer.DSVersion; Sysvol = $g.Computer.SysvolVersion }
 }
 
 # This computer is the client. The server is pinned to the DC it uses for Group Policy, so the GPO files and the move are there when gpupdate runs.
@@ -111,9 +116,9 @@ $domainDn = (Get-ADDomain -Server $dc).DistinguishedName
 $computer = Get-ADComputer $env:COMPUTERNAME -Server $dc
 $originalDn = $computer.DistinguishedName
 $groupSid = (Get-ADGroup $Group -Server $dc).SID.Value
-$original = @{ TimeZone = UserRight 'SeTimeZonePrivilege'; Cache = CachedLogons }
+$original = @{ TimeZone = UserRight 'SeTimeZonePrivilege'; Cache = CachedLogons; Audit = IpsecAudit }
 $timeZoneSids = @($original.TimeZone -split ',' | ForEach-Object { $_.Trim().TrimStart('*') } | Where-Object { $_ })
-$editTools = 'ad_set_gpo_user_right', 'ad_set_gpo_restricted_group', 'ad_set_gpo_security_option', 'ad_set_gpo_security_policy', 'ad_set_gpo_preference_registry_value'
+$editTools = 'ad_set_gpo_user_right', 'ad_set_gpo_restricted_group', 'ad_set_gpo_security_option', 'ad_set_gpo_security_policy', 'ad_set_gpo_preference_registry_value', 'ad_set_gpo_audit_policy'
 $environment = @{
     ADMCP__Mode = 'ReadWrite'; ADMCP__Changes__Path = "$run\changes"; ADMCP__Audit__Path = "$run\audit"
     ADMCP__Domains__0__Name = $LabDomain; ADMCP__Domains__0__Server = $dc; ADMCP__Domains__0__Default = 'true'
@@ -123,7 +128,7 @@ Check 'ReadOnly mode: the security read tool only' {
     $ro = Start-McpServer -Exe $ServerExe -Environment @{ ADMCP__Audit__Path = "$run\audit-ro" } -TimeoutSeconds $TimeoutSeconds -ClientName admcp-gpo-security-test
     try { $names = @((Send-McpRequest $ro 'tools/list').tools | ForEach-Object name) } finally { Stop-McpServer $ro }
     $present = @($editTools | Where-Object { $names -contains $_ })
-    Assert-True ($names -contains 'ad_get_gpo_security_settings' -and $names -contains 'ad_get_gpo_preference_registry' -and $present.Count -eq 0) "read tools missing or edit tools present: $($present -join ',')"
+    Assert-True ($names -contains 'ad_get_gpo_security_settings' -and $names -contains 'ad_get_gpo_preference_registry' -and $names -contains 'ad_get_gpo_audit_policy' -and $present.Count -eq 0) "read tools missing or edit tools present: $($present -join ',')"
     "$($names.Count) tools; client $originalDn, DC $dc, SeTimeZonePrivilege=[$($original.TimeZone)], CachedLogonsCount=$($original.Cache)"
 }
 
@@ -218,25 +223,43 @@ try {
         "items=$($items.Count) version DS=$($v.Ds)"
     }
 
+    Check 'ad_set_gpo_audit_policy: IPsec Driver Success and Failure; read tool and report' {
+        $dry = Call 'ad_set_gpo_audit_policy' @{ gpo = $state.GpoId; subcategory = 'IPsec Driver'; setting = 'SuccessAndFailure'; dryRun = $true; domain = $LabDomain }
+        Assert-True ($dry.dryRun -and -not $dry.changeId) 'dry run returned a changeId'
+        $a = Call 'ad_set_gpo_audit_policy' @{ gpo = $state.GpoId; subcategory = 'IPsec Driver'; setting = 'SuccessAndFailure'; domain = $LabDomain }
+        $state.Audit = $a.changeId
+        $p = Call 'ad_get_gpo_audit_policy' @{ gpo = $state.GpoId; domain = $LabDomain }
+        $row = @($p.settings | Where-Object { "$($_.guid)" -eq $auditSub.Trim('{}').ToLower() })
+        Assert-True ($p.configured -and $row.Count -eq 1 -and $row[0].setting -eq 'SuccessAndFailure' -and $row[0].category -eq 'System') "audit: $($p | ConvertTo-Json -Compress -Depth 4)"
+        $all = Call 'ad_get_gpo_audit_policy' @{ gpo = $state.GpoId; includeNotConfigured = $true; domain = $LabDomain }
+        Assert-True (@($all.settings).Count -ge 59) "includeNotConfigured listed $(@($all.settings).Count)"
+        $report = (Call 'ad_get_gpo_report' @{ gpo = $state.GpoId; domain = $LabDomain }).report
+        Assert-True ($report -match 'Audit IPsec Driver') 'the GPMC report does not show the subcategory'
+        Assert-True ((GpcState).Audit) 'the audit extension is not registered'
+        Expect-Error 'ad_set_gpo_audit_policy' @{ gpo = $state.GpoId; subcategory = 'No such subcategory'; setting = 'Success'; domain = $LabDomain } 'not an Advanced Audit Policy subcategory' | Out-Null
+        "client before: $($original.Audit)"
+    }
+
     Check 'the client applies the right, the option and the preferences after moving into the work OU' {
         $m = Call 'ad_move_object' @{ identity = $originalDn; targetPath = $state.Ou; domain = $LabDomain }
         $state.Moved = $true
-        WaitFor { (UserRight 'SeTimeZonePrivilege') -match [regex]::Escape($groupSid) -and (CachedLogons) -eq '11' -and (Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text -eq 'hello world' } 'the GPO settings'
+        WaitFor { (UserRight 'SeTimeZonePrivilege') -match [regex]::Escape($groupSid) -and (CachedLogons) -eq '11' -and (Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text -eq 'hello world' -and (IpsecAudit) -eq 'Success and Failure' } 'the GPO settings'
         $p = Get-ItemProperty $prefPath
         Assert-True ($p.Count -eq 7) "Count on the client: $($p.Count)"
-        "moved ($($m.changeId)); SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) Text=[$($p.Text)] Count=$($p.Count)"
+        "moved ($($m.changeId)); SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) Text=[$($p.Text)] Count=$($p.Count) IPsec Driver=[$(IpsecAudit)]"
     }
 
     Check 'rollback of all: template, preferences and extensions removed, the client gets its values back' {
+        Rollback $state.Audit | Out-Null
         foreach ($id in $state.Prefs[1], $state.Prefs[0]) { Rollback $id | Out-Null }
         Rollback $state.Option | Out-Null
         Rollback $state.Right | Out-Null
         $s = Settings
         $items = @((Call 'ad_get_gpo_preference_registry' @{ gpo = $state.GpoId; domain = $LabDomain }).items)
         $v = GpcState
-        Assert-True (-not $s.configured -and -not $v.Security -and $items.Count -eq 0 -and -not $v.Preferences) "after rollback: configured=$($s.configured) security=$($v.Security) items=$($items.Count) preferences=$($v.Preferences)"
-        WaitFor { (UserRight 'SeTimeZonePrivilege') -eq $original.TimeZone -and (CachedLogons) -eq $original.Cache } 'its previous values'
-        "SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) preference values stay: Text=[$((Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text)] version DS=$($v.Ds) SYSVOL=$($v.Sysvol)"
+        Assert-True (-not $s.configured -and -not $v.Security -and $items.Count -eq 0 -and -not $v.Preferences -and -not $v.Audit) "after rollback: configured=$($s.configured) security=$($v.Security) items=$($items.Count) preferences=$($v.Preferences) audit=$($v.Audit)"
+        WaitFor { (UserRight 'SeTimeZonePrivilege') -eq $original.TimeZone -and (CachedLogons) -eq $original.Cache -and (IpsecAudit) -eq $original.Audit } 'its previous values'
+        "SeTimeZonePrivilege=[$(UserRight 'SeTimeZonePrivilege')] CachedLogonsCount=$(CachedLogons) IPsec Driver=[$(IpsecAudit)] preference values stay: Text=[$((Get-ItemProperty $prefPath -ErrorAction SilentlyContinue).Text)] version DS=$($v.Ds) SYSVOL=$($v.Sysvol)"
     }
 
     Check 'ad_rollback_changes session=current: computer back, GPO and OU removed' {
@@ -281,6 +304,12 @@ finally {
     if ((CachedLogons) -ne $original.Cache) { Set-ItemProperty $winlogon -Name CachedLogonsCount -Value $original.Cache; Write-Warning "Cleanup: CachedLogonsCount put back to $($original.Cache)" }
     # Preference values stay on a client after the GPO stops applying: the test key goes.
     if (Test-Path $prefPath) { Remove-Item $prefPath -Recurse }
+    if ((IpsecAudit) -ne $original.Audit) {
+        $success = if ($original.Audit -match 'Success') { 'enable' } else { 'disable' }
+        $failure = if ($original.Audit -match 'Failure') { 'enable' } else { 'disable' }
+        auditpol /set /subcategory:$auditSub /success:$success /failure:$failure | Out-Null
+        Write-Warning "Cleanup: IPsec Driver auditing put back to $($original.Audit)"
+    }
 }
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 220
