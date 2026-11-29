@@ -52,6 +52,7 @@ builder.Services.AddSingleton<AdContext>();
 builder.Services.AddSingleton(sp => new ChangeStore(options.Changes));
 builder.Services.AddSingleton<ISecurityDescriptorAccess, DirectorySecurityAccess>();
 builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Pki.ICaAdministration>(_ => new CaAdministration(TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds))));
+builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Gpo.IGpoFiles>(_ => new GpoFiles(TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds))));
 builder.Services.AddSingleton<EditEngine>();
 
 // Output schemas list nullable members (nextCursor, note, ...) as required with type [T, null]; write the nulls so results validate.
@@ -76,6 +77,7 @@ var mcp = builder.Services
     .WithTools<DomainTools>(toolJson)
     .WithTools<SecurityTools>(toolJson)
     .WithTools<GpoTools>(toolJson)
+    .WithTools<GpoSecurityTools>(toolJson)
     .WithTools<StatusTools>(toolJson)
     .WithTools<DnsTools>(toolJson)
     .WithTools<PkiTools>(toolJson)
@@ -145,6 +147,7 @@ if (options.Mode == ServerMode.ReadWrite)
 {
     mcp.WithTools<EditTools>(toolJson)
         .WithTools<GpoEditTools>(toolJson)
+        .WithTools<GpoSecurityEditTools>(toolJson)
         .WithTools<SecurityEditTools>(toolJson)
         .WithTools<DnsEditTools>(toolJson)
         .WithTools<PkiEditTools>(toolJson)

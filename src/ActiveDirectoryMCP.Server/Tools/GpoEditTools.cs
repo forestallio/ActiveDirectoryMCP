@@ -137,8 +137,9 @@ public sealed class GpoEditTools
 
     [McpServerTool(Name = "ad_set_gpo_registry_value", Title = "Change a registry-based GPO setting", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Changes one registry-based policy setting (Administrative Templates) in a GPO: Set writes a value (Set-GPRegistryValue), Disable makes the policy delete the "
-        + "value on clients, Remove takes the value out of the GPO (not configured). HKLM keys are Computer Configuration, HKCU keys User Configuration. Security settings, "
-        + "audit policy, scripts and preferences cannot be set one by one; ad_import_gpo_settings brings them from a backup of another GPO. A backup is taken first." + Recorded)]
+        + "value on clients, Remove takes the value out of the GPO (not configured). HKLM keys are Computer Configuration, HKCU keys User Configuration. Security settings "
+        + "have their own tools (ad_set_gpo_user_right, ad_set_gpo_restricted_group, ad_set_gpo_security_option, ad_set_gpo_security_policy); Advanced Audit Policy, "
+        + "scripts and preferences cannot be set one by one, ad_import_gpo_settings brings them from a backup of another GPO. A backup is taken first." + Recorded)]
     public Task<EditResult> SetGpoRegistryValue(
         [Description(GpoText)] string gpo,
         [Description("Registry key, for example HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU.")] string key,

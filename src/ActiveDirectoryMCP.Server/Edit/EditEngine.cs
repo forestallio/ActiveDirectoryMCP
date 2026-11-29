@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Directory;
 using ActiveDirectoryMCP.Core.Execution;
+using ActiveDirectoryMCP.Core.Gpo;
 using ActiveDirectoryMCP.Core.Pki;
 using ActiveDirectoryMCP.Core.Ldap;
 using ActiveDirectoryMCP.Server.Tools;
@@ -71,15 +72,17 @@ public sealed partial class EditEngine
     private readonly TimeProvider _time;
     private readonly ISecurityDescriptorAccess _securityDescriptors;
     private readonly ICaAdministration _ca;
+    private readonly IGpoFiles _gpoFiles;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public EditEngine(AdContext ad, ChangeStore store, TimeProvider time, ISecurityDescriptorAccess securityDescriptors, ICaAdministration? ca = null)
+    public EditEngine(AdContext ad, ChangeStore store, TimeProvider time, ISecurityDescriptorAccess securityDescriptors, ICaAdministration? ca = null, IGpoFiles? gpoFiles = null)
     {
         _ad = ad;
         _store = store;
         _time = time;
         _securityDescriptors = securityDescriptors;
         _ca = ca ?? new CaAdministration();
+        _gpoFiles = gpoFiles ?? new GpoFiles(TimeSpan.FromSeconds(60));
     }
 
     public ChangeStore Store => _store;
@@ -574,6 +577,8 @@ public sealed partial class EditEngine
                     TypedValue.Decode(record.Before["permission"]) as string ?? "None", dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GpoRegistry:
                 return await RollbackGpoRegistryAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.GpoSecurity:
+                return await RollbackGpoSecurityAsync(t, record, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GpoRestore:
             case ChangeOperations.GpoImport:
                 return await RestoreGpoAsync(t, guid, Guid.Parse(record.Details["previousBackupId"]!.GetValue<string>()), record.Details["previousBackupPath"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
@@ -698,6 +703,7 @@ public sealed partial class EditEngine
             case ChangeOperations.GpoRegistry:
             case ChangeOperations.GpoRestore:
             case ChangeOperations.GpoImport:
+            case ChangeOperations.GpoSecurity:
                 problems.AddRange(await CheckGpoAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.AclChange:
