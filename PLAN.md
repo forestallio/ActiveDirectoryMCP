@@ -43,12 +43,12 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 | 3 | Kapsam | Yalnızca on-prem AD | Entra sonradan eklenebilir |
 | 4 | AD katmanı | **PowerShell ActiveDirectory modülü** (+ GroupPolicy), ADWS (9389) üzerinden | Hazır, Microsoft destekli; LDAP signing/channel binding dertleri yok |
 | 5 | Protokol katmanı | **C# / .NET 10 LTS + resmi MCP C# SDK** (`ModelContextProtocol` 2.x) | PowerShell .NET üzerinde; tipli parametre bağlama |
-| 6 | PowerShell hosting | `Microsoft.PowerShell.SDK` 7.6 (.NET 10 tabanlı), süreç içi runspace pool | Modül bir kez yüklenir; `AddCommand/AddParameter` ile injection imkânsız |
+| 6 | PowerShell hosting | `Microsoft.PowerShell.SDK` 7.6 (.NET 10 tabanlı), süreç içi **tek runspace, seri yürütme**; hedef `net10.0-windows` | Modül bir kez yüklenir; `AddCommand/AddParameter` ile injection imkânsız; paralel runspace'ler ADWS hatası verdi (spike 2) |
 | 7 | Kimlik | MCP'yi başlatan Windows kullanıcısının Kerberos bileti | Yetkiyi AD ACL'leri zorlar, AD logları gerçek admini gösterir, parola saklanmaz |
 | 8 | Varsayılan mod | **Read-only**; edit tool'ları yalnızca config ile açılan `ReadWrite` modda kayıt edilir | Yazma bilinçli açılır; karar değil, kurulum ayarı |
 | 9 | Lisans / barındırma | Açık kaynak, **Apache-2.0**. Önce yerel git, sonra GitLab (2026-11-29) | İzin verici + açık patent lisansı |
 | 10 | Kod imzalama | **Yok** — binary dağıtılmıyor (2026-11-29) | Kullanıcı kaynaktan kendisi derler; `.pfx` gerekmez |
-| 11 | Çoklu domain | v1'den itibaren **birden fazla domain/forest** profili | Lab'da çoklu domain/forest var; trust senaryoları test edilebilir |
+| 11 | Çoklu domain | v1'den itibaren **birden fazla domain/forest** profili. Trust'ı olmayan forest için ayrı kurulum (2026-11-29) | Lab'da çoklu domain/forest var; trust senaryoları test edilebilir. Stdio sunucu istemcinin kimliğiyle çalışır; başka kimlik saklanmış parola gerektirirdi |
 | 12 | Test ortamı | Mevcut lab + ActiveDirectoryMCP'ye ayrılmış yönetim sunucusu (§9) | Domain üyesi, RSAT ve MCP istemcisi aynı makinede: hedef kullanımın aynısı |
 | 13 | MCP'nin rolü (2026-11-29) | **Karar vermez.** Politika motoru, Tier-0 koruması, OU kapsamı, attribute listeleri, risk puanı yok | Kullanan zaten admin; analiz ve kararlar kullanıcının AI'ında. MCP bir güvenlik sınırı değildir (§6) |
 | 14 | Okuma (2026-11-29) | **Kısıt yok**: parola, LAPS, BitLocker dahil adminin AD'den okuyabildiği her attribute döner | Admin bu verileri zaten görebilir; yasaklı liste gereksiz karmaşıklık |
@@ -61,7 +61,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 ### Doğrulanan teknik bilgiler (2026-11-29)
 - Resmi C# SDK **1.0** Mart 2026'da (spec 2025-11-25), **2.0** Temmuz 2026'da (spec 2026-07-28) çıktı; güncel sürüm **2.4.0**. Hedefler: net8.0, net9.0, net10.0, netstandard2.0. Kaynaklar: [v1.0 duyurusu](https://devblogs.microsoft.com/dotnet/release-v10-of-the-official-mcp-csharp-sdk/), [sürümler](https://github.com/modelcontextprotocol/csharp-sdk/releases).
 - MCP spec **2026-07-28**: oturum/handshake kaldırıldı; sunucudan başlatılan elicitation yerine **MRTR** (`input_required` sonucu, istemci isteği yanıtlarla tekrarlar); MCP Logging, Sampling ve Roots *deprecated*. Kaynak: [changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog).
-- `ActiveDirectory` modülü PowerShell 7 ile **native uyumlu**; `GroupPolicy` modülü **"Untested with Compatibility Layer"** → risk, Faz 0'da test edilecek. Kaynak: [PS7 modül uyumluluğu](https://learn.microsoft.com/powershell/windows/module-compatibility?view=windowsserver2025-ps).
+- `ActiveDirectory` modülü PowerShell 7 ile **native uyumlu**; `GroupPolicy` modülü **"Untested with Compatibility Layer"** → Faz 0 spike 2'de `-SkipEditionCheck` ile native çalıştığı doğrulandı. Kaynak: [PS7 modül uyumluluğu](https://learn.microsoft.com/powershell/windows/module-compatibility?view=windowsserver2025-ps).
 - PowerShell 7.6, .NET 10 (LTS) üzerine kurulu. Kaynak: [5.1 ve 7.x farkları](https://learn.microsoft.com/powershell/scripting/whats-new/differences-from-windows-powershell?view=powershell-7.6).
 
 **Spec değişikliklerinin bize etkisi:**
@@ -83,7 +83,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 │   ├─ MCP katmanı (ModelContextProtocol SDK): tools · resources                        │
 │   ├─ Sorgu katmanı: kimlik çözme, attribute seçimi, limitler, cursor sayfalama        │
 │   ├─ Edit katmanı: dryRun · önce oku → uygula → sonra oku · rollback                  │
-│   ├─ Yürütme katmanı: PowerShell runspace pool (ActiveDirectory, GroupPolicy)         │
+│   ├─ Yürütme katmanı: tek PowerShell runspace, seri (ActiveDirectory, GroupPolicy)    │
 │   └─ Değişiklik kaydı + audit log (JSONL)                                             │
 │        │ ADWS 9389 (Kerberos)              │ SMB — SYSVOL (salt okuma)                │
 └────────┼───────────────────────────────────┼──────────────────────────────────────────┘
@@ -109,7 +109,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 ├─ src/
 │  ├─ ActiveDirectoryMCP.Server/       # Program.cs, MCP host, DI, tool sınıfları (Tools/Search, Tools/Edit)
 │  ├─ ActiveDirectoryMCP.Core/         # modeller, config, sorgu ve edit katmanı, değişiklik kaydı, rollback
-│  └─ ActiveDirectoryMCP.PowerShell/   # runspace pool, cmdlet allowlist, PSObject → DTO eşleme, hata eşleme
+│  └─ ActiveDirectoryMCP.PowerShell/   # seri runspace executor, cmdlet allowlist, PSObject → DTO eşleme, hata eşleme
 ├─ tests/
 │  ├─ ActiveDirectoryMCP.Core.Tests/   # sahte executor ile (AD gerektirmez)
 │  └─ lab/                # Seed-Lab.ps1 + lab'a karşı entegrasyon testleri (lab değerleri gitignore'lu config'te)
@@ -122,10 +122,13 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 ## 5. Teknik tasarım detayları
 
 ### 5.1 PowerShell yürütme katmanı
-- `IAdCommandExecutor` arayüzü → testlerde sahte implementasyon, üretimde `RunspacePoolExecutor`.
-- `InitialSessionState.CreateDefault2()` + `ImportPSModule("ActiveDirectory")`; runspace pool (min 1, max 4).
+- `IAdCommandExecutor` arayüzü → testlerde sahte implementasyon, üretimde `SerialRunspaceExecutor`.
+- **Tek runspace, seri yürütme** (kuyruk). Paralel runspace'lerde AD modülü ADWS "invalid enumeration context" / bağlantı hataları verdi; tek runspace'te 40/40 başarılı, çağrı başına ~20 ms (Faz 0 spike 2, `docs/spikes.md`).
+- `InitialSessionState.CreateDefault2()` + `ImportPSModule("ActiveDirectory")`. SDK yerleşik modül manifestlerini `runtimes\win\lib\net10.0\Modules` altına koyar; publish sırasında `$PSHOME\Modules`'a (uygulama dizini) kopyalanır. `GroupPolicy` `-SkipEditionCheck` ile .NET 10 içine native yüklenir (compat proxy yerine; 20–60 ms, `Get-GPO`/`Get-GPOReport` çalışıyor).
+- `ADPS_LoadDefaultDrive=0`: AD modülü `AD:` sürücüsünü kurmaz (kullanılmıyor; import'u ve ilk çağrıyı hızlandırır).
+- Runspace `NoLanguage` modunda çalışır; AD ve GroupPolicy (`-SkipEditionCheck`) bu modda çalışıyor (spike 2).
 - Cmdlet adları derleme zamanında sabit bir allowlist'ten gelir; LLM'den gelen değerler yalnızca **parametre değeri** olarak bağlanır.
-- Ek savunma: runspace'i `NoLanguage` / `ConstrainedLanguage` modunda çalıştırmak (modül bununla çalışıyor mu → Faz 0 spike 2).
+- Geçici ADWS hataları ("invalid enumeration context", "connection ... unavailable", "Unable to contact the server") bir kez yeniden denenir; edit'lerde yalnızca okuma adımları yeniden denenir.
 - Her komutta `-Server <pinlenmiş DC>`: bir edit'in önceki/sonraki okuması ve uygulaması **aynı DC'ye** gider (replikasyon gecikmesi yüzünden yanlış "önceki hal" okunmasın). DC, domain profili başına oturum boyunca sabitlenir.
 - Çoklu domain: tool'lar opsiyonel `domain` parametresi alır (yoksa varsayılan profil). Forest genelinde arama Global Catalog üzerinden (`-Server <dc>:3268`) yapılır; GC'de olmayan attribute'lar için ilgili domain'e yönlendirilir.
 - Komut başına zaman aşımı (`CancellationToken` → `PowerShell.Stop()`).
@@ -141,7 +144,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 - `attributes` parametresi: istenen attribute'lar aynen döner (kısıt yok, §2 #14). Varsayılan küçük bir set; `*` açıkça istenebilir.
 - Çıktı bütçesi: varsayılan 50 sonuç, üst sınır config'te; fazlası için cursor (kısa ömürlü sunucu tarafı önbellek).
 - Ham LDAP filtresi `ad_search_objects`'te serbestçe kabul edilir (uzunluk limiti dışında). Sunucunun kendi kurduğu filtrelere gömülen değerler (ör. isim araması) RFC 4515'e göre escape edilir; AD modülünün `-Filter` dili string birleştirmeyle kurulmaz. Bu bir yetki kontrolü değil, doğruluk kuralıdır.
-- Grup üyeleri: `Get-ADGroupMember -Recursive` + **kendi sonuç limitimiz** (`maxResults`). ADWS'nin büyük gruplardaki (varsayılan 5000 üye) ve trust üzerinden gelen bazı foreign security principal'lardaki hataları anlaşılır tool hatası olarak döner; davranış Faz 0 spike 2'de lab'da doğrulanır.
+- Grup üyeleri: `Get-ADGroupMember -Recursive` + **kendi sonuç limitimiz** (`maxResults`). Spike 2: forest'lar arası FSP üyeliği olan gruplarda hata yok; `-Recursive` yalnızca yaprak üyeleri döner ve well-known SID FSP'lerini (Authenticated Users vb.) atlar — tool açıklamasında belirtilir. ADWS'nin büyük gruplardaki (varsayılan 5000 üye) davranışı lab seed'iyle doğrulanacak; hata olursa anlaşılır tool hatası döner.
 
 ### 5.3 Konfigürasyon
 `appsettings.json` (exe yanında) → `%APPDATA%\ActiveDirectoryMCP\config.json` → `ADMCP__*` ortam değişkenleri (sonraki öncekini ezer).
@@ -233,7 +236,7 @@ README'de açıkça belirtilecek: Tool çıktıları (parola/LAPS gibi alanlar d
 | `ad_get_ou_tree` | OU hiyerarşisi, nesne sayıları, GPO bağları | `Get-ADOrganizationalUnit` |
 | `ad_get_domain_info` | Domain/forest, fonksiyonel seviye, DC'ler, FSMO, site'lar, trust'lar | `Get-ADDomain`, `Get-ADForest`, `Get-ADDomainController`, `Get-ADTrust` |
 | `ad_get_password_policy` | Varsayılan + FGPP + kullanıcıya uygulanan | `Get-ADDefaultDomainPasswordPolicy`, `Get-ADFineGrainedPasswordPolicy`, `Get-ADUserResultantPasswordPolicy` |
-| `ad_get_object_acl` | DACL; GUID'ler isme çözülmüş (yorum/işaretleme yok) | `Get-ADObject -Properties nTSecurityDescriptor -Server <pinlenmiş DC>` + schema/extended-rights eşleme |
+| `ad_get_object_acl` | Owner, DACL, SDDL; GUID'ler isme çözülmüş (yorum/işaretleme yok) | `Get-ADObject -Properties nTSecurityDescriptor -Server <pinlenmiş DC>` → `DirectoryObjectSecurity` API'si (PSObject tip verisine güvenilmez, spike 2) + schema/extended-rights eşleme |
 | `ad_get_attribute_history` | Hangi attribute ne zaman, hangi DC'de değişti | `Get-ADReplicationAttributeMetadata` |
 | `ad_list_gpos` / `ad_get_gpo_report` | GPO listesi, bağlar, ayar özeti | `Get-GPO`, `Get-GPOReport` (veya LDAP + SYSVOL yedeği) |
 | `ad_list_deleted_objects` | AD Recycle Bin içeriği | `Get-ADObject -IncludeDeletedObjects` |
@@ -326,16 +329,18 @@ Faz 0'da lab'da hazırlanacaklar:
 
 ### 12.3 Sürümler
 - **Binary dağıtılmaz, kod imzalama yok** (2026-11-29). `vX.Y.Z` tag'i → GitLab Release: kaynak arşivleri + sürüm notları.
-- Kullanıcı README'deki adımla kendisi derler: `dotnet publish -c Release -r win-x64 --self-contained` (yönetim makinesinde .NET gerekmez).
+- Kullanıcı README'deki adımla kendisi derler: `dotnet publish -c Release -r win-x64 --self-contained` → klasör (yönetim makinesinde .NET gerekmez; ~130 MB). Single-file önerilmez: içerik açıkta kalır ya da çalışırken `%TEMP%`'e açılır (spike 3).
 - CI her commit'te derleyip testleri çalıştırır; ürettiği çıktılar yalnızca doğrulama içindir, yayımlanmaz.
 - Website yoktur; doküman README'dir (§2 #1).
 
 ---
 
 ## 13. Açık sorular
-1. **Trust'ı olmayan forest:** Kimlik bilgisi saklanmadığı için adminin Kerberos bileti orada geçersiz. **Öneri (onay bekliyor):** o forest için ayrı kurulum — o forest'ta admin oturumu açılabilen ayrı bir yönetim makinesinde ayrı MCP istemcisi + ActiveDirectoryMCP. Kod değişikliği yok, README'de belgelenir. Trust'lı forest'lar tek kurulumla çalışır (lab'da doğrulandı).
+Şu an açık soru yok.
 
 ### Cevaplanan sorular
+- Trust'ı olmayan forest → ayrı kurulum: o forest'ta admin oturumu açılabilen ayrı bir yönetim makinesinde ayrı MCP istemcisi + ActiveDirectoryMCP. Kod değişikliği yok, README'de belgelenir (Faz 3). Trust'lı forest'lar tek kurulumla çalışır (lab'da doğrulandı) (2026-11-29)
+- Telif sahibi → forestall.io (NOTICE, `Directory.Build.props`) (2026-11-29)
 - Proje adı → ActiveDirectoryMCP; versiyon kontrolü önce yerel git, sonra GitLab (2026-11-29)
 - Dil → tool açıklamaları ve çıktılar tamamen İngilizce; README İngilizce (§2 #19)
 - Açık kaynak → Apache-2.0 (§2 #9)

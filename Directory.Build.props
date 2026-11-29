@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Windows only: the ActiveDirectory module, ADWS and the AD security descriptor APIs exist only on Windows. -->
+    <TargetFramework>net10.0-windows</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -10,8 +11,9 @@
     <IsPackable>false</IsPackable>
 
     <Product>ActiveDirectoryMCP</Product>
-    <Authors>The ActiveDirectoryMCP Authors</Authors>
-    <Copyright>Copyright (c) 2026 The ActiveDirectoryMCP Authors</Copyright>
+    <Authors>forestall.io</Authors>
+    <Company>forestall.io</Company>
+    <Copyright>Copyright (c) 2026 forestall.io</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
 </Project>

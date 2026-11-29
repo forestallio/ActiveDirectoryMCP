@@ -31,9 +31,9 @@ PLAN.md §9'a göre:
 - [ ] Test hesapları: standart kullanıcı, test OU'suna delege edilmiş helpdesk, lab domain admin'i
 - [ ] `tests/lab/Seed-Lab.ps1`: test verisi (iç içe gruplar, limiti aşan büyük grup, forest'lar arası FSP üyeliği, silinmiş nesneler); `-Cleanup` ile kendi OU'sunu siler. DC snapshot'ına dönülmez.
 
-## 4. Spike'lar
+## 4. Spike'lar (1–3 tamamlandı, 2026-11-29: GO)
 
-Her spike küçük ve atılabilir bir prototiptir. Sonuçlar `docs/spikes.md`'ye yazılır.
+Her spike küçük ve atılabilir bir prototiptir (`spikes/`). Sonuçlar: [docs/spikes.md](spikes.md). Açık kalan: >5000 üyeli grup testi (lab seed'i ile).
 
 | # | Spike | Başarı kriteri |
 |---|---|---|

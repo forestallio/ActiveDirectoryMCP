@@ -12,7 +12,7 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 - Planlama tamamlandı: PLAN.md v0.3 (2026-11-29: MCP karar vermez, kapsam yalnızca MCP + rollback, yalnızca kaynak kod dağıtımı). Yerel git deposu (`main`), repo iskeleti commit edildi; uygulama kodu yok. GitLab'a daha sonra taşınacak.
 - Geliştirme **T3 makinesinde** yapılır (derleme + birim test). T3 domain üyesi değil, lab ağına doğrudan yolu yok.
 - Lab'da ActiveDirectoryMCP'ye ayrılmış, iki ağa bağlı bir **yönetim sunucusu** var (domain üyesi, RSAT, Node, Git, Claude Code). T3'ten WinRM run-as uç noktası ve RDP ile doğrudan erişilir; entegrasyon ve uçtan uca testler orada koşar (PLAN §9). Lab'a özgü ad/IP/erişim ayrıntıları repoda değil, yerel notlardadır.
-- Sıradaki iş: **Faz 0**. Adımlar için: [docs/faz0-baslangic.md](docs/faz0-baslangic.md).
+- Faz 0 spike 1–3 tamamlandı (GO): sonuçlar [docs/spikes.md](docs/spikes.md). Sıradaki: lab hazırlığı (test OU, test hesapları, `Seed-Lab.ps1`) ve >5000 üyeli grup testi; sonra Faz 1. Adımlar: [docs/faz0-baslangic.md](docs/faz0-baslangic.md).
 
 ## Özet kararlar (detay: PLAN.md §2)
 - Ürün **yalnızca bir yerel stdio MCP sunucusu**: arama/detay + edit + rollback. Website, CLI modları, export, raporlar, güvenlik kontrolleri yok.
@@ -40,9 +40,11 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 ## Ortam notları
 - Hedef çalışma ortamı: Windows Server veya Windows Pro/Enterprise + RSAT (AD + GPMC).
 - Sürüm bilgileri 2026-11-29'da doğrulandı: MCP C# SDK 2.4.0, MCP spec 2026-07-28, PowerShell 7.6 / .NET 10. Paket eklemeden önce güncel sürümleri yeniden kontrol et.
-- `GroupPolicy` modülü PowerShell 7 ile "test edilmemiş" durumda; Faz 0 spike 2'de doğrulanacak.
+- Hedef framework `net10.0-windows` (Windows'a özgü AD/ACL API'leri). `Microsoft.PowerShell.SDK` 7.6.x kullanılır (7.7.x `net11.0`).
+- PowerShell yürütme: **tek runspace, seri**; `CreateDefault2()` + SDK'nın yerleşik modülleri publish'te `$PSHOME\Modules`'a kopyalanır; `GroupPolicy` `-SkipEditionCheck` ile native; `NoLanguage`; `ADPS_LoadDefaultDrive=0` (spike 2).
+- `nTSecurityDescriptor` `DirectoryObjectSecurity` API'siyle okunur; PSObject üzerindeki `Access`/`Sddl` boş gelir.
 - Lab makinelerinde yalnızca Windows PowerShell 5.1 var (.NET runtime ve pwsh yok): ActiveDirectoryMCP paketi self-contained olmalı.
-- T3'te sistem `node` v14; MCP Inspector için Node 22+ gerekir.
+- T3'te sistem `node` v14; MCP Inspector için Node 22+ gerekir (`C:\Program Files\nodejs22` PATH'in başına eklenerek; Inspector 2.15.0 CLI ile test edildi).
 
 ## Açık sorular
 PLAN.md §13.

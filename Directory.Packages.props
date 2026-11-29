@@ -4,6 +4,9 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Package versions are added during the Faz 0 spikes, after checking the latest stable releases. -->
+    <!-- Checked 2026-11-29. Microsoft.PowerShell.SDK 7.7.x targets net11.0; stay on the 7.6 LTS line for .NET 10. -->
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.PowerShell.SDK" Version="7.6.10" />
   </ItemGroup>
 </Project>
