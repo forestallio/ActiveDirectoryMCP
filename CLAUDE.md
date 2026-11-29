@@ -12,7 +12,8 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 - Planlama tamamlandı: PLAN.md v0.3 (2026-11-29: MCP karar vermez, kapsam yalnızca MCP + rollback, yalnızca kaynak kod dağıtımı). Yerel git deposu (`main`), repo iskeleti commit edildi; uygulama kodu yok. GitLab'a daha sonra taşınacak.
 - Geliştirme **T3 makinesinde** yapılır (derleme + birim test). T3 domain üyesi değil, lab ağına doğrudan yolu yok.
 - Lab'da ActiveDirectoryMCP'ye ayrılmış, iki ağa bağlı bir **yönetim sunucusu** var (domain üyesi, RSAT, Node, Git, Claude Code). T3'ten WinRM run-as uç noktası ve RDP ile doğrudan erişilir; entegrasyon ve uçtan uca testler orada koşar (PLAN §9). Lab'a özgü ad/IP/erişim ayrıntıları repoda değil, yerel notlardadır.
-- Faz 0 tamamlandı: spike 1–3 GO ([docs/spikes.md](docs/spikes.md)), lab seed'i (`tests/lab/Seed-Lab.ps1`) kuruldu. Açık karar: grup üyeleri yöntemi (PLAN §13 #1). Sıradaki: Faz 1 (arama/detay çekirdeği).
+- Faz 0 tamamlandı: spike 1–3 GO ([docs/spikes.md](docs/spikes.md)), lab seed'i (`tests/lab/Seed-Lab.ps1`).
+- Faz 1 tamamlandı (2026-11-29): `src/` altında Core / PowerShell / Server, 15 read-only tool + `admcp://config/effective`, 41 birim testi, lab duman testi 22/22, Claude Code uçtan uca. Sıradaki: **Faz 2 (edit + rollback)**.
 
 ## Özet kararlar (detay: PLAN.md §2)
 - Ürün **yalnızca bir yerel stdio MCP sunucusu**: arama/detay + edit + rollback. Website, CLI modları, export, raporlar, güvenlik kontrolleri yok.
@@ -43,6 +44,9 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 - Hedef framework `net10.0-windows` (Windows'a özgü AD/ACL API'leri). `Microsoft.PowerShell.SDK` 7.6.x kullanılır (7.7.x `net11.0`).
 - PowerShell yürütme: **tek runspace, seri**; `CreateDefault2()` + SDK'nın yerleşik modülleri publish'te `$PSHOME\Modules`'a kopyalanır; `GroupPolicy` `-SkipEditionCheck` ile native; `NoLanguage`; `ADPS_LoadDefaultDrive=0` (spike 2).
 - `nTSecurityDescriptor` `DirectoryObjectSecurity` API'siyle okunur; PSObject üzerindeki `Access`/`Sddl` boş gelir.
+- Derleme ve test: `dotnet build ActiveDirectoryMCP.slnx`, `dotnet test --solution ActiveDirectoryMCP.slnx` (xUnit v3 + Microsoft.Testing.Platform; `global.json` `test.runner`). Lab testi: sunucuyu `dotnet publish -c Release -r win-x64 --self-contained` ile yayınla, yönetim sunucusuna kopyala, `tests/lab/Invoke-SmokeTest.ps1` çalıştır.
+- Tool sonuç tipleri null alanlarıyla serileştirilir (`DefaultIgnoreCondition = Never`) ve `tools/list` şemaları `SchemaPortability` ile sadeleştirilir; yeni tool'lar da `WithTools<T>(toolJson)` ile eklenmeli.
+- Inspector CLI her çağrıda yeni sunucu süreci başlatır: cursor gibi süreç içi durum Inspector testlerinde ikinci çağrıya taşınmaz.
 - Lab makinelerinde yalnızca Windows PowerShell 5.1 var (.NET runtime ve pwsh yok): ActiveDirectoryMCP paketi self-contained olmalı.
 - T3'te sistem `node` v14; MCP Inspector için Node 22+ gerekir (`C:\Program Files\nodejs22` PATH'in başına eklenerek; Inspector 2.15.0 CLI ile test edildi).
 

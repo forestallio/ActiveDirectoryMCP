@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ActiveDirectoryMCP.Core\ActiveDirectoryMCP.Core.csproj" />
+    <ProjectReference Include="..\..\src\ActiveDirectoryMCP.PowerShell\ActiveDirectoryMCP.PowerShell.csproj" />
+    <ProjectReference Include="..\..\src\ActiveDirectoryMCP.Server\ActiveDirectoryMCP.Server.csproj" />
+  </ItemGroup>
+
+</Project>

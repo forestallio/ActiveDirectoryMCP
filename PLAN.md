@@ -111,7 +111,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 │  ├─ ActiveDirectoryMCP.Core/         # modeller, config, sorgu ve edit katmanı, değişiklik kaydı, rollback
 │  └─ ActiveDirectoryMCP.PowerShell/   # seri runspace executor, cmdlet allowlist, PSObject → DTO eşleme, hata eşleme
 ├─ tests/
-│  ├─ ActiveDirectoryMCP.Core.Tests/   # sahte executor ile (AD gerektirmez)
+│  ├─ ActiveDirectoryMCP.Tests/        # xUnit v3 (Microsoft.Testing.Platform); sahte executor ile (AD gerektirmez)
 │  └─ lab/                # Seed-Lab.ps1 + lab'a karşı entegrasyon testleri (lab değerleri gitignore'lu config'te)
 ├─ docs/                  # faz notları, spike sonuçları
 └─ scripts/               # geliştirme ortamı kontrolü (CI: GitLab'a taşınınca .gitlab-ci.yml)
@@ -142,29 +142,29 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 - **Dinamik tool listesi:** Read-only modda edit tool'ları hiç kayıt edilmez.
 - Tek `identity` parametresi: sAMAccountName, UPN, DN, SID veya GUID kabul edilir; belirsizse hata + adaylar.
 - `attributes` parametresi: istenen attribute'lar aynen döner (kısıt yok, §2 #14). Varsayılan küçük bir set; `*` açıkça istenebilir.
-- Çıktı bütçesi: varsayılan 50 sonuç, üst sınır config'te; fazlası için cursor (kısa ömürlü sunucu tarafı önbellek).
+- Çıktı bütçesi: bir sorguda en fazla `MaxResults` nesne okunur (fazlası `truncated` + not); sayfa başına varsayılan 50; sonraki sayfa için `nextCursor` (sunucu sürecindeki kısa ömürlü önbellek, 15 dk). `*` istendiğinde 1 KB'tan büyük ikili değerler ve 200'den fazla değerli attribute'lar özetlenir; adıyla istenince tam döner.
+- Şema uyumluluğu (Faz 1): yapılandırılmış sonuçta null alanlar açıkça yazılır (şemada `required`); `tools/list` filtresi `"type": [T, "null"]` yapısını isteğe bağlı girdilerde tek tipe, diğerlerinde `anyOf`'a çevirir (tek tipli şema bekleyen istemciler için; Inspector "schema portability" uyarısı 0).
 - Ham LDAP filtresi `ad_search_objects`'te serbestçe kabul edilir (uzunluk limiti dışında). Sunucunun kendi kurduğu filtrelere gömülen değerler (ör. isim araması) RFC 4515'e göre escape edilir; AD modülünün `-Filter` dili string birleştirmeyle kurulmaz. Bu bir yetki kontrolü değil, doğruluk kuralıdır.
-- Grup üyeleri: **yöntem kararı bekliyor (§13 #1).** Spike 2: `Get-ADGroupMember` (direkt ve `-Recursive`) 5000 üye üstünde "size limit exceeded" ile tamamen düşüyor, kısmi sonuç yok; birincil grup üyelerini de saydığı için 5000+ kullanıcılı domain'de Domain Users için de düşüyor. `member` attribute'u ve `(memberOf:1.2.840.113556.1.4.1941:=<DN>)` 5100 üyede çalışıyor.
+- Grup üyeleri (`ad_get_group_members`): **`Get-ADGroupMember [-Recursive]`** + kendi sonuç limitimiz (karar A, 2026-11-29). Spike 2: cmdlet 5000 üye üstünde (ve birincil grup üyeleri sayıldığı için 5000+ kullanıcılı domain'de Domain Users için) "size limit exceeded" ile tamamen düşer. Bu durumda tool anlaşılır bir hata döner ve aynı veriye `ad_search_objects` ile ulaşma yolunu belirtir: `(memberOf:1.2.840.113556.1.4.1941:=<DN>)` ve `(primaryGroupID=<RID>)` filtreleri. `-Recursive` yalnızca yaprak üyeleri döner, well-known SID FSP'lerini atlar; tool açıklamasında yazılır. `ad_get_member_of` matching-rule-in-chain kullanır (bu karardan etkilenmez).
 
 ### 5.3 Konfigürasyon
-`appsettings.json` (exe yanında) → `%APPDATA%\ActiveDirectoryMCP\config.json` → `ADMCP__*` ortam değişkenleri (sonraki öncekini ezer).
+`appsettings.json` (exe yanında) → `%APPDATA%\ActiveDirectoryMCP\config.json` → `ADMCP__*` ortam değişkenleri (sonraki öncekini ezer; `ADMCP__Limits__MaxResults=500` → `ActiveDirectoryMCP:Limits:MaxResults`).
 Repoda yalnızca örnek config bulunur; ortama özel dosyalar (`appsettings.local.json`, lab domain adları, IP'ler) `.gitignore` ile dışarıda tutulur.
 
 ```jsonc
 {
   "ActiveDirectoryMCP": {
     "Mode": "ReadOnly",                 // ReadOnly | ReadWrite
-    "Domains": [                        // boşsa makinenin kendi domain'i + DC locator
-      { "Name": "corp",  "Server": null, "Default": true },
-      { "Name": "child", "Server": "dc01.child.corp.example" }
+    "Domains": [                        // opsiyonel; boşsa makinenin domain'i. Kısıt değildir: erişilebilen her domain sorgulanabilir
+      { "Name": "corp.example", "Server": null, "Default": true },          // Name = DNS adı; Server boşsa ADWS DC'si bulunup sabitlenir
+      { "Name": "child.corp.example", "Server": "dc01.child.corp.example" }
     ],
-    "SearchBase": null,
     "Limits": {
-      "MaxResults": 200,
-      "MaxGroupMembers": 1000,
+      "MaxResults": 1000,               // bir sorguda okunan en fazla nesne; fazlası "truncated"
+      "DefaultPageSize": 50,
       "CommandTimeoutSeconds": 60
     },
-    "Audit": { "Path": "%LOCALAPPDATA%\\ActiveDirectoryMCP\\audit" }
+    "Audit": { "Enabled": true, "Path": "%LOCALAPPDATA%\\ActiveDirectoryMCP\\audit" }
   }
 }
 ```
@@ -297,8 +297,8 @@ Faz 0'da lab'da hazırlanacaklar:
 ## 10. Test stratejisi
 - **Birim (AD gerektirmez):** Sahte executor ile parametre bağlama, kimlik çözme, limitler, `dryRun` farkı, önceki/sonraki okuma, değişiklik kaydı, her işlem türü için ters işlem üretimi ve çakışma (`force`) davranışı, DTO eşleme, hata eşleme, RFC 4515 escape.
 - **Entegrasyon (lab):** Her tool test OU'sundaki seed verisine karşı; her edit uygulanıp `ad_rollback_change` ile geri alınabiliyor mu; silme + geri yükleme; büyük grup ve FSP davranışı; yetkisiz hesapla AD hatasının doğru dönmesi.
-- **Protokol:** MCP Inspector (`npx @modelcontextprotocol/inspector`), ardından gerçek istemciler (yönetim sunucusunda Claude Code).
-- **CI:** Şimdilik yerelde `dotnet build` + `dotnet test`. GitLab'a taşındıktan sonra GitLab CI (Windows runner): build + birim testler (AD yok), SAST, Dependency Scanning.
+- **Protokol:** MCP Inspector (`npx @modelcontextprotocol/inspector`), ardından gerçek istemciler (yönetim sunucusunda Claude Code). `tests/lab/Invoke-SmokeTest.ps1`: Inspector CLI ile her tool'u seed verisine karşı çağırıp PASS/FAIL raporlar.
+- **CI:** Şimdilik yerelde `dotnet build` + `dotnet test --solution ActiveDirectoryMCP.slnx` (Microsoft.Testing.Platform, `global.json`). GitLab'a taşındıktan sonra GitLab CI (Windows runner): build + birim testler (AD yok), SAST, Dependency Scanning.
 - **Çoklu domain:** Child domain ve forest trust senaryoları lab'da test edilir (GC araması, `domain` parametresi, trust bilgisi).
 
 ---
@@ -308,7 +308,7 @@ Faz 0'da lab'da hazırlanacaklar:
 | Faz | İçerik | Bitti sayılma kriteri |
 |---|---|---|
 | **0 — Repo + lab hazırlığı + spike'lar** | Git deposu ve açık kaynak iskeleti (§12). Lab hazırlığı (§9). Spike'lar: (1) .NET 10 + `ModelContextProtocol` 2.x stdio "hello" tool'u Inspector'da ve Claude Code'da görünüyor; (2) `Microsoft.PowerShell.SDK` 7.6 runspace'inde `ActiveDirectory` ve `GroupPolicy` yükleniyor, `NoLanguage` modu, `Get-ADGroupMember -Recursive` büyük grup/FSP davranışı ve `nTSecurityDescriptor` okuması denendi; (3) self-contained publish → yönetim sunucusunda (.NET yok) çalışıyor, single-file dahil | `docs/spikes.md`'de her spike için sonuç ve go/no-go |
-| **1 — Arama/detay çekirdeği** | Solution iskeleti, config, stderr loglama, audit log, executor, DTO eşleme, §7.1 tool'ları, `admcp://config/effective`, birim testler | Yönetim sunucusunda Claude Code'dan tüm §7.1 tool'ları çalışıyor, testler yeşil |
+| **1 — Arama/detay çekirdeği** ✅ (2026-11-29) | Solution iskeleti, config, stderr loglama, audit log, executor, DTO eşleme, §7.1 tool'ları, `admcp://config/effective`, birim testler | Yönetim sunucusunda Claude Code'dan tüm §7.1 tool'ları çalışıyor, testler yeşil. **Sonuç:** 15 tool + resource; 41 birim testi yeşil; lab duman testi 22/22 (trust'lı forest ve GC dahil); Claude Code çok-tool'lu soruyu doğru yanıtladı |
 | **2 — Edit + rollback** | Edit katmanı (§6.3), değişiklik kaydı, rollback (§6.4), §7.2 tool'ları, `admcp://changes` | Her edit tool'u lab'da uygulanıp `ad_rollback_change` ile geri alınabiliyor; silme + geri yükleme çalışıyor; testler yeşil |
 | **3 — README** | Kaynaktan derleme ve self-contained publish, istemci config örnekleri (Claude Desktop, Claude Code, VS Code, Cursor), konfigürasyon ve tool referansı, verinin LLM sağlayıcısına gittiği notu | Temiz bir makinede README'deki adımlarla kaynaktan derleyip kurulum |
 
@@ -336,12 +336,10 @@ Faz 0'da lab'da hazırlanacaklar:
 ---
 
 ## 13. Açık sorular
-1. **Grup üyeleri yöntemi** (`ad_get_group_members`, `ad_get_member_of`; spike 2 "Büyük gruplar"):
-   - **A.** `Get-ADGroupMember` kalır; 5000 üstünde anlaşılır hata döner. Basit, ama büyük gruplar ve 5000+ kullanıcılı domain'de Domain Users okunamaz.
-   - **B. (öneri)** Direkt üyeler: grubun `member` attribute'u + `(primaryGroupID=<RID>)`; iç içe üyeler: `(memberOf:1.2.840.113556.1.4.1941:=<DN>)` + iç içe grupların birincil grup üyeleri. Her boyutta çalışır, limit (`ResultSetSize`) ve istenen attribute'lar doğrudan uygulanır, hızlı (5100 üye ~0,4 sn). Ara gruplar sonuçta `objectClass` ile işaretli döner. Az miktar özel kod; tüm sorgular yine AD modülü cmdlet'leriyle.
-   - **C.** Önce `Get-ADGroupMember`, size-limit hatasında B'ye düşmek. İki farklı sonuç semantiği, daha karmaşık.
+Şu an açık soru yok.
 
 ### Cevaplanan sorular
+- Grup üyeleri yöntemi → **A**: `Get-ADGroupMember` kalır; 5000 üstünde anlaşılır hata + `ad_search_objects` ile alternatif filtre bilgisi (§5.2). Değerlendirilen diğerleri: B (`member` + matching-rule-in-chain + `primaryGroupID`), C (A, hata olursa B) (2026-11-29)
 - Trust'ı olmayan forest → ayrı kurulum: o forest'ta admin oturumu açılabilen ayrı bir yönetim makinesinde ayrı MCP istemcisi + ActiveDirectoryMCP. Kod değişikliği yok, README'de belgelenir (Faz 3). Trust'lı forest'lar tek kurulumla çalışır (lab'da doğrulandı) (2026-11-29)
 - Telif sahibi → forestall.io (NOTICE, `Directory.Build.props`) (2026-11-29)
 - Proje adı → ActiveDirectoryMCP; versiyon kontrolü önce yerel git, sonra GitLab (2026-11-29)

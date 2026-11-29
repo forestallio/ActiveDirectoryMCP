@@ -1,0 +1,216 @@
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using ActiveDirectoryMCP.Core.Execution;
+using Microsoft.Extensions.Logging;
+using Microsoft.PowerShell;
+using PS = System.Management.Automation.PowerShell;
+
+namespace ActiveDirectoryMCP.PowerShell;
+
+/// <summary>
+/// Runs AD cmdlets in one PowerShell runspace, one command at a time. The ActiveDirectory module keeps a process-wide
+/// session cache that is not safe for parallel runspaces (Faz 0 spike 2), so commands are queued.
+/// </summary>
+public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
+{
+    private static readonly string[] TransientMarkers =
+    [
+        "invalid enumeration context",
+        "Invalid Enumeration Context",
+        "connection to the directory on which to process the request was unavailable",
+        "Unable to contact the server",
+    ];
+
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ILogger<SerialRunspaceExecutor> _logger;
+    private readonly TimeSpan _timeout;
+    private Runspace? _runspace;
+    private bool _groupPolicyLoaded;
+
+    public SerialRunspaceExecutor(ILogger<SerialRunspaceExecutor> logger, TimeSpan timeout)
+    {
+        _logger = logger;
+        _timeout = timeout;
+    }
+
+    public async Task<IReadOnlyList<AdRecord>> InvokeAsync(AdCommand command, CancellationToken cancellationToken)
+    {
+        if (!AdCmdlets.IsAllowed(command.Name))
+        {
+            throw new AdCommandException(AdErrorKind.InvalidArgument, command.Name, $"Cmdlet '{command.Name}' is not on the allowlist.");
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var runspace = EnsureRunspace();
+            if (AdCmdlets.RequiresGroupPolicy(command.Name))
+            {
+                await EnsureGroupPolicyAsync(runspace, cancellationToken).ConfigureAwait(false);
+            }
+
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await RunAsync(runspace, command, cancellationToken).ConfigureAwait(false);
+                }
+                catch (AdCommandException ex) when (ex.Kind == AdErrorKind.Transient && attempt == 1 && command.IsReadOnly)
+                {
+                    _logger.LogWarning("Transient ADWS error, retrying once: {Command}: {Message}", command.Name, ex.Message);
+                }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        _runspace?.Dispose();
+        _gate.Dispose();
+    }
+
+    private async Task<IReadOnlyList<AdRecord>> RunAsync(Runspace runspace, AdCommand command, CancellationToken cancellationToken)
+    {
+        using var ps = PS.Create();
+        ps.Runspace = runspace;
+        ps.AddCommand(command.Name);
+        foreach (var parameter in command.Parameters)
+        {
+            if (parameter.IsSwitch)
+            {
+                ps.AddParameter(parameter.Name);
+            }
+            else
+            {
+                ps.AddParameter(parameter.Name, parameter.Value);
+            }
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_timeout);
+        using var registration = timeout.Token.Register(() =>
+        {
+            try
+            {
+                ps.BeginStop(null, null);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        });
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        PSDataCollection<PSObject> output;
+        try
+        {
+            output = await ps.InvokeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (timeout.IsCancellationRequested && ex is PipelineStoppedException or OperationCanceledException or RuntimeException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new AdCommandException(AdErrorKind.Timeout, command.Name, $"{command.Name} did not finish within {_timeout.TotalSeconds:0} seconds and was stopped.", ex);
+        }
+        catch (RuntimeException ex)
+        {
+            throw Classify(command.Name, ex.ErrorRecord?.Exception ?? ex, ex.Message);
+        }
+
+        if (ps.Streams.Error.Count > 0)
+        {
+            var error = ps.Streams.Error[0];
+            throw Classify(command.Name, error.Exception, error.ToString());
+        }
+
+        _logger.LogDebug("{Command} returned {Count} objects in {Ms} ms", command, output.Count, started.ElapsedMilliseconds);
+        return output.Select(o => PsValueConverter.ToRecord(o, command.TrimLargeValues)).ToList();
+    }
+
+    private Runspace EnsureRunspace()
+    {
+        if (_runspace is { RunspaceStateInfo.State: RunspaceState.Opened })
+        {
+            return _runspace;
+        }
+
+        _runspace?.Dispose();
+        _groupPolicyLoaded = false;
+
+        // The AD: drive is not used and would connect to a default DC at import.
+        Environment.SetEnvironmentVariable("ADPS_LoadDefaultDrive", "0");
+        var iss = InitialSessionState.CreateDefault2();
+        iss.ExecutionPolicy = ExecutionPolicy.Bypass;
+        iss.LanguageMode = PSLanguageMode.NoLanguage;
+        var runspace = RunspaceFactory.CreateRunspace(iss);
+        runspace.Open();
+
+        using var ps = PS.Create();
+        ps.Runspace = runspace;
+        ps.AddCommand("Import-Module").AddParameter("Name", "ActiveDirectory").AddParameter("PassThru");
+        var module = ps.Invoke();
+        if (ps.HadErrors || module.Count == 0)
+        {
+            runspace.Dispose();
+            var reason = ps.Streams.Error.Count > 0 ? ps.Streams.Error[0].ToString() : "the module was not found";
+            throw new AdCommandException(
+                AdErrorKind.ModuleMissing,
+                "Import-Module",
+                $"The ActiveDirectory PowerShell module could not be loaded ({reason}). Install RSAT: Active Directory module for Windows PowerShell.");
+        }
+
+        _logger.LogInformation("ActiveDirectory module {Version} loaded from {Path}", module[0].Properties["Version"]?.Value, module[0].Properties["Path"]?.Value);
+        _runspace = runspace;
+        return runspace;
+    }
+
+    private async Task EnsureGroupPolicyAsync(Runspace runspace, CancellationToken cancellationToken)
+    {
+        if (_groupPolicyLoaded)
+        {
+            return;
+        }
+
+        using var ps = PS.Create();
+        ps.Runspace = runspace;
+        // Native load into .NET instead of the Windows PowerShell compatibility proxy (spike 2).
+        ps.AddCommand("Import-Module").AddParameter("Name", "GroupPolicy").AddParameter("SkipEditionCheck");
+        cancellationToken.ThrowIfCancellationRequested();
+        await ps.InvokeAsync().ConfigureAwait(false);
+        if (ps.HadErrors)
+        {
+            throw new AdCommandException(
+                AdErrorKind.ModuleMissing,
+                "Import-Module",
+                $"The GroupPolicy PowerShell module could not be loaded ({ps.Streams.Error[0]}). Install RSAT: Group Policy Management Tools.");
+        }
+
+        _groupPolicyLoaded = true;
+    }
+
+    internal static AdCommandException Classify(string command, Exception? exception, string message)
+    {
+        var inner = exception;
+        while (inner is CmdletInvocationException or ActionPreferenceStopException && inner.InnerException is not null)
+        {
+            inner = inner.InnerException;
+        }
+
+        var typeName = inner?.GetType().Name ?? string.Empty;
+        var text = string.IsNullOrWhiteSpace(message) ? inner?.Message ?? "Unknown error." : message;
+        var kind = typeName switch
+        {
+            "ADIdentityNotFoundException" => AdErrorKind.NotFound,
+            "UnauthorizedAccessException" => AdErrorKind.AccessDenied,
+            _ when text.Contains("size limit", StringComparison.OrdinalIgnoreCase) => AdErrorKind.SizeLimit,
+            _ when text.Contains("Cannot find an object with identity", StringComparison.OrdinalIgnoreCase) => AdErrorKind.NotFound,
+            _ when text.Contains("Insufficient access rights", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Access is denied", StringComparison.OrdinalIgnoreCase) => AdErrorKind.AccessDenied,
+            _ when TransientMarkers.Any(m => text.Contains(m, StringComparison.OrdinalIgnoreCase)) => AdErrorKind.Transient,
+            _ => AdErrorKind.Other,
+        };
+        return new AdCommandException(kind, command, $"{command}: {text}", exception);
+    }
+}

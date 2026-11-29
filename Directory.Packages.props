@@ -7,6 +7,11 @@
     <!-- Checked 2026-11-29. Microsoft.PowerShell.SDK 7.7.x targets net11.0; stay on the 7.6 LTS line for .NET 10. -->
     <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <PackageVersion Include="Microsoft.PowerShell.SDK" Version="7.6.10" />
+  </ItemGroup>
+  <ItemGroup Label="Tests">
+    <!-- xunit.v3 runs on Microsoft.Testing.Platform (global.json "test.runner"); no VSTest packages needed. -->
+    <PackageVersion Include="xunit.v3" Version="4.0.3" />
   </ItemGroup>
 </Project>

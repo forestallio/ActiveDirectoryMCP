@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ActiveDirectoryMCP.Core/ActiveDirectoryMCP.Core.csproj" />
+    <Project Path="src/ActiveDirectoryMCP.PowerShell/ActiveDirectoryMCP.PowerShell.csproj" />
+    <Project Path="src/ActiveDirectoryMCP.Server/ActiveDirectoryMCP.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ActiveDirectoryMCP.Tests/ActiveDirectoryMCP.Tests.csproj" />
+  </Folder>
+</Solution>

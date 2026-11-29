@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ActiveDirectoryMCP</AssemblyName>
+    <RootNamespace>ActiveDirectoryMCP.Server</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <!-- Referenced here as well so the SDK's built-in module manifests (content files) reach this project's output. -->
+    <PackageReference Include="Microsoft.PowerShell.SDK" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ActiveDirectoryMCP.Core\ActiveDirectoryMCP.Core.csproj" />
+    <ProjectReference Include="..\ActiveDirectoryMCP.PowerShell\ActiveDirectoryMCP.PowerShell.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ActiveDirectoryMCP.Tests" />
+  </ItemGroup>
+
+  <!-- The SDK ships PowerShell's built-in module manifests under runtimes\win\lib\net10.0\Modules, but PowerShell looks
+       for them in $PSHOME\Modules (the application directory). Copy them there after build and publish (Faz 0 spike 2). -->
+  <Target Name="CopyPowerShellModulesAfterBuild" AfterTargets="Build">
+    <ItemGroup>
+      <_PsModuleBuildFile Include="$(OutDir)runtimes\win\lib\net10.0\Modules\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PsModuleBuildFile)" DestinationFiles="@(_PsModuleBuildFile->'$(OutDir)Modules\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyPowerShellModulesAfterPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_PsModulePublishFile Include="$(PublishDir)runtimes\win\lib\net10.0\Modules\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PsModulePublishFile)" DestinationFiles="@(_PsModulePublishFile->'$(PublishDir)Modules\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>
