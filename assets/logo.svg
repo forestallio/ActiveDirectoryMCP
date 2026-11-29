@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="106 86 1100 1100" role="img" aria-label="ActiveDirectoryMCP">
+  <title>ActiveDirectoryMCP</title>
+  <defs>
+    <mask id="channel" maskUnits="userSpaceOnUse" x="106" y="86" width="1100" height="1100">
+      <rect x="106" y="86" width="1100" height="1100" fill="#fff"/>
+      <path d="M60 702H608L763 560H1040M1023 844H763L608 702H60" fill="none" stroke="#000" stroke-width="80" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <g fill="#004BC5" mask="url(#channel)">
+    <path d="M138 285A60 60 0 0 1 198 225H425Q450 225 465.3 244.8L527.7 325.3Q543 345 568 345H940A60 60 0 0 1 1000 405V987A60 60 0 0 1 940 1047H198A60 60 0 0 1 138 987Z"/>
+    <rect x="980" y="486" width="60" height="148"/>
+    <rect x="960" y="762" width="215" height="158" rx="22"/>
+  </g>
+  <rect x="1024" y="476" width="151" height="161" rx="26" fill="#D92426"/>
+</svg>

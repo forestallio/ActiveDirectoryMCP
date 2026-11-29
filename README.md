@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.svg" width="96" height="96" alt="ActiveDirectoryMCP">
+<img src="assets/logo.svg" width="128" height="128" alt="ActiveDirectoryMCP logo">
 
 # ActiveDirectoryMCP
 
