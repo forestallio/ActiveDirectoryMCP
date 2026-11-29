@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using ActiveDirectoryMCP.Core.Execution;
 using ActiveDirectoryMCP.Core.Ldap;
 
@@ -10,6 +11,7 @@ public sealed class IdentityResolver
 {
     private static readonly string[] Properties = ["objectGUID", "objectClass", "objectSid", "sAMAccountName", "distinguishedName"];
     private readonly IAdCommandExecutor _executor;
+    private readonly ConcurrentDictionary<string, string> _configurationNc = new(StringComparer.OrdinalIgnoreCase);
 
     public IdentityResolver(IAdCommandExecutor executor) => _executor = executor;
 
@@ -21,7 +23,24 @@ public sealed class IdentityResolver
             .With("Properties", Properties)
             .With("ResultSetSize", 6)
             .With("Server", domain.Server);
-        var rows = await _executor.InvokeAsync(command, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<AdRecord> rows;
+        if (IdentityFilter.IsDistinguishedName(identity))
+        {
+            // A base search on the DN itself finds objects in every partition the DC holds (configuration, schema, DNS zones).
+            rows = await TryAsync(command.With("SearchBase", identity.Trim()).With("SearchScope", "Base"), cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            rows = await _executor.InvokeAsync(command, cancellationToken).ConfigureAwait(false);
+            if (rows.Count == 0 && IdentityFilter.IsGuid(identity))
+            {
+                var config = await ConfigurationNcAsync(domain, cancellationToken).ConfigureAwait(false);
+                rows = await TryAsync(
+                    AdCommand.Create(AdCmdlets.GetADObject).With("LDAPFilter", filter).With("Properties", Properties).With("ResultSetSize", 6).With("SearchBase", config).With("Server", domain.Server),
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         if (rows.Count == 0)
         {
             throw new AdCommandException(AdErrorKind.NotFound, command.Name, $"No {Describe(kind)} matches '{identity}' in domain {domain.DnsName}.");
@@ -44,6 +63,31 @@ public sealed class IdentityResolver
             row.GetString("objectSid"),
             row.GetString("sAMAccountName"),
             domain);
+    }
+
+    private async Task<IReadOnlyList<AdRecord>> TryAsync(AdCommand command, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _executor.InvokeAsync(command, cancellationToken).ConfigureAwait(false);
+        }
+        catch (AdCommandException ex) when (ex.Kind == AdErrorKind.NotFound)
+        {
+            return [];
+        }
+    }
+
+    private async Task<string> ConfigurationNcAsync(DomainTarget domain, CancellationToken cancellationToken)
+    {
+        if (_configurationNc.TryGetValue(domain.Server, out var known))
+        {
+            return known;
+        }
+
+        var rootDse = (await _executor.InvokeAsync(AdCommand.Create(AdCmdlets.GetADRootDSE).With("Server", domain.Server), cancellationToken).ConfigureAwait(false)).Single();
+        var nc = rootDse.GetString("configurationNamingContext") ?? "CN=Configuration," + domain.DistinguishedName;
+        _configurationNc[domain.Server] = nc;
+        return nc;
     }
 
     private static string Describe(ObjectKind kind) => kind switch

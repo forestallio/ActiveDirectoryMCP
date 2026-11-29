@@ -39,7 +39,12 @@ function Format-Cell([string]$Text) { return ($Text -replace '\|', '\|' -replace
 
 function Format-Type($Schema) {
     if ($Schema.enum) { return (@($Schema.enum | ForEach-Object { "``$_``" }) -join ' \| ') }
-    if ($Schema.anyOf) { $Schema = @($Schema.anyOf | Where-Object { $_.type -ne 'null' })[0] }
+    if ($Schema.anyOf) {
+        $branch = @($Schema.anyOf | Where-Object { $_.type -ne 'null' })[0]
+        if ($branch.type -eq 'array' -and $Schema.items) { return "$(Format-Type $Schema.items)[]" }
+        if ($branch.type -eq 'object' -and $Schema.properties) { return 'object' }
+        $Schema = $branch
+    }
     switch ($Schema.type) {
         'array' { return "$(Format-Type $Schema.items)[]" }
         $null { return 'any' }
@@ -79,6 +84,33 @@ function Write-Tool($Tool, $Lines) {
             $Lines.Add("| ``$($p.Name)`` | $(Format-Type $p.Value) | $isRequired | $(Format-Default $p.Value) | $(Format-Cell $p.Value.description) |")
         }
         $Lines.Add('')
+        # Structured parameters (objects or arrays of objects with declared fields) get their own field table.
+        $shared = @{}
+        foreach ($p in $properties) {
+            $element = if ($p.Value.items) { $p.Value.items } else { $p.Value }
+            if ($element.anyOf -and -not $element.properties) { $element = @($element.anyOf | Where-Object { $_.type -ne 'null' })[0] }
+            if (-not $element.properties) { continue }
+            $key = ($element.properties | ConvertTo-Json -Depth 10 -Compress)
+            if ($shared.ContainsKey($key)) { $shared[$key] += $p.Name; continue }
+            $shared[$key] = @($p.Name)
+        }
+        foreach ($key in $shared.Keys) {
+            $names = $shared[$key]
+            $element = ($properties | Where-Object Name -eq $names[0]).Value
+            if ($element.items) { $element = $element.items }
+            if ($element.anyOf -and -not $element.properties) { $element = @($element.anyOf | Where-Object { $_.type -ne 'null' })[0] }
+            $innerRequired = @($element.required)
+            $label = ($names | ForEach-Object { '`' + $_ + '`' }) -join ' / '
+            $Lines.Add("Fields of each $label entry:")
+            $Lines.Add('')
+            $Lines.Add('| Field | Type | Required | Default | Description |')
+            $Lines.Add('|---|---|---|---|---|')
+            foreach ($f in @($element.properties.PSObject.Properties)) {
+                $req = if ($innerRequired -contains $f.Name) { 'yes' } else { '' }
+                $Lines.Add("| ``$($f.Name)`` | $(Format-Type $f.Value) | $req | $(Format-Default $f.Value) | $(Format-Cell $f.Value.description) |")
+            }
+            $Lines.Add('')
+        }
     }
     if ($Tool.outputSchema) {
         $fields = @($Tool.outputSchema.properties.PSObject.Properties | ForEach-Object { "``$($_.Name)``" })

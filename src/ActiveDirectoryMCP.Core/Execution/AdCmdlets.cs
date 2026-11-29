@@ -19,6 +19,9 @@ public static class AdCmdlets
     public const string GetADFineGrainedPasswordPolicy = "Get-ADFineGrainedPasswordPolicy";
     public const string GetADUserResultantPasswordPolicy = "Get-ADUserResultantPasswordPolicy";
     public const string GetADReplicationAttributeMetadata = "Get-ADReplicationAttributeMetadata";
+    public const string GetADReplicationPartnerMetadata = "Get-ADReplicationPartnerMetadata";
+    public const string GetADReplicationFailure = "Get-ADReplicationFailure";
+    public const string GetLapsADPassword = "Get-LapsADPassword";
     public const string GetGPO = "Get-GPO";
     public const string GetGPOReport = "Get-GPOReport";
     public const string GetGPInheritance = "Get-GPInheritance";
@@ -41,6 +44,10 @@ public static class AdCmdlets
     public const string RenameADObject = "Rename-ADObject";
     public const string RemoveADObject = "Remove-ADObject";
     public const string RestoreADObject = "Restore-ADObject";
+    public const string NewADObject = "New-ADObject";
+    public const string NewADComputer = "New-ADComputer";
+    public const string NewADServiceAccount = "New-ADServiceAccount";
+    public const string NewADFineGrainedPasswordPolicy = "New-ADFineGrainedPasswordPolicy";
     public const string NewGPO = "New-GPO";
     public const string RemoveGPO = "Remove-GPO";
     public const string RenameGPO = "Rename-GPO";
@@ -66,12 +73,19 @@ public static class AdCmdlets
         GetADObject, GetADUser, GetADComputer, GetADGroup, GetADGroupMember, GetADOrganizationalUnit,
         GetADDomain, GetADForest, GetADDomainController, GetADTrust, GetADRootDSE, GetADOptionalFeature,
         GetADDefaultDomainPasswordPolicy, GetADFineGrainedPasswordPolicy, GetADUserResultantPasswordPolicy,
-        GetADReplicationAttributeMetadata, GetGPO, GetGPOReport,
+        GetADReplicationAttributeMetadata, GetADReplicationPartnerMetadata, GetADReplicationFailure, GetGPO, GetGPOReport,
         NewADUser, NewADGroup, NewADOrganizationalUnit, SetADObject, SetADUser, EnableADAccount, DisableADAccount, UnlockADAccount,
         SetADAccountExpiration, ClearADAccountExpiration, SetADAccountPassword, MoveADObject, RenameADObject, RemoveADObject, RestoreADObject,
+        NewADObject, NewADComputer, NewADServiceAccount, NewADFineGrainedPasswordPolicy,
     };
 
-    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name);
+    private static readonly HashSet<string> LapsCmdlets = new(StringComparer.OrdinalIgnoreCase) { GetLapsADPassword };
+
+    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name) || LapsCmdlets.Contains(name);
 
     public static bool RequiresGroupPolicy(string name) => GroupPolicyCmdlets.Contains(name);
+
+    /// <summary>Module that must be imported before the cmdlet runs (the ActiveDirectory module is always loaded).</summary>
+    public static string? RequiredModule(string name) =>
+        GroupPolicyCmdlets.Contains(name) ? "GroupPolicy" : LapsCmdlets.Contains(name) ? "LAPS" : null;
 }

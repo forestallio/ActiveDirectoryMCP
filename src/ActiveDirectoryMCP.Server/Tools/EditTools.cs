@@ -316,6 +316,148 @@ public sealed class EditTools
         return await _engine.RestoreAsync(Target(target, "ad_restore_object"), [guid], newName, targetPath, dryRun, cancellationToken).ConfigureAwait(false);
     });
 
+    [McpServerTool(Name = "ad_create_object", Title = "Create an object of any class", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Creates an object of any class (New-ADObject), for example a contact, a subnet (path CN=Subnets,CN=Sites,CN=Configuration,...) or a printQueue. "
+        + "Mandatory attributes of the class go in attributes. For users, groups, OUs, computers, gMSAs and password policies use the specific tools." + Recorded)]
+    public Task<EditResult> CreateObject(
+        [Description("LDAP display name of the object class, for example contact or subnet.")] string type,
+        [Description("Name (RDN value) of the new object.")] string name,
+        [Description("Distinguished name of the parent container or OU.")] string path,
+        [Description("Attributes: LDAP display name -> value or array of values (string, number, boolean or {\"base64\": \"...\"}).")] Dictionary<string, JsonElement>? attributes = null,
+        [Description("Protect the object from accidental deletion.")] bool protectedFromAccidentalDeletion = false,
+        [Description(DomainText)] string? domain = null,
+        [Description(DryRunText)] bool dryRun = false,
+        CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(path))
+        {
+            throw new ArgumentException("type, name and path are required.");
+        }
+
+        var target = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
+        await _engine.EnsureExistsAsync(target.Server, path, cancellationToken).ConfigureAwait(false);
+        var command = AdCommand.Create(AdCmdlets.NewADObject)
+            .With("Type", type.Trim()).With("Name", name).With("Path", path).With("OtherAttributes", OtherAttributes(attributes))
+            .With("ProtectedFromAccidentalDeletion", protectedFromAccidentalDeletion);
+        var rdn = string.Equals(type.Trim(), "organizationalUnit", StringComparison.OrdinalIgnoreCase) ? "OU" : "CN";
+        var plannedDn = $"{rdn}={EscapeRdn(name)},{path}";
+        var planned = new AdRecord { ["distinguishedName"] = plannedDn, ["objectClass"] = type.Trim(), ["attributes"] = attributes?.Keys.ToList() };
+        return await _engine.CreateAsync(Target(target, "ad_create_object"), command, type.Trim(), plannedDn, planned, protectedFromAccidentalDeletion, dryRun, null, cancellationToken).ConfigureAwait(false);
+    });
+
+    [McpServerTool(Name = "ad_create_computer", Title = "Create a computer account", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Creates (pre-stages) a computer account (New-ADComputer), for example before a machine joins the domain." + Recorded)]
+    public Task<EditResult> CreateComputer(
+        [Description("Computer name (CN), usually at most 15 characters.")] string name,
+        [Description("Distinguished name of the OU or container. Default: the domain's computers container.")] string? path = null,
+        [Description("sAMAccountName. Default: name followed by $.")] string? samAccountName = null,
+        [Description("Description.")] string? description = null,
+        [Description("DNS host name, for example pc01.corp.example.")] string? dnsHostName = null,
+        [Description("Account enabled.")] bool enabled = true,
+        [Description("User or group that manages the computer (" + IdentityText + ")")] string? managedBy = null,
+        [Description("Other attributes: LDAP display name -> value or array of values.")] Dictionary<string, JsonElement>? otherAttributes = null,
+        [Description(DomainText)] string? domain = null,
+        [Description(DryRunText)] bool dryRun = false,
+        CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
+    {
+        var target = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
+        var sam = (string.IsNullOrWhiteSpace(samAccountName) ? name : samAccountName.Trim()).TrimEnd('$') + "$";
+        var container = path ?? await WellKnownContainerAsync(target, "ComputersContainer", cancellationToken).ConfigureAwait(false);
+        await CheckNewObjectAsync(target, container, sam, cancellationToken).ConfigureAwait(false);
+        var manager = string.IsNullOrWhiteSpace(managedBy) ? null : (await _ad.Identities.ResolveAsync(managedBy, ObjectKind.Any, target, cancellationToken).ConfigureAwait(false)).DistinguishedName;
+        var command = AdCommand.Create(AdCmdlets.NewADComputer)
+            .With("Name", name).With("SamAccountName", sam).With("Path", container).With("Description", description).With("DNSHostName", dnsHostName)
+            .With("Enabled", enabled).With("ManagedBy", manager).With("OtherAttributes", OtherAttributes(otherAttributes));
+        var plannedDn = $"CN={EscapeRdn(name)},{container}";
+        var planned = new AdRecord { ["distinguishedName"] = plannedDn, ["sAMAccountName"] = sam, ["enabled"] = enabled, ["dNSHostName"] = dnsHostName };
+        return await _engine.CreateAsync(Target(target, "ad_create_computer"), command, "computer", plannedDn, planned, false, dryRun, null, cancellationToken).ConfigureAwait(false);
+    });
+
+    [McpServerTool(Name = "ad_create_service_account", Title = "Create a group managed service account", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Creates a group managed service account (gMSA, New-ADServiceAccount). The forest needs a KDS root key. Hosts that may use the account are given in "
+        + "principalsAllowedToRetrieveManagedPassword (computers or groups of computers); install it on them with Install-ADServiceAccount." + Recorded)]
+    public Task<EditResult> CreateServiceAccount(
+        [Description("Account name (at most 15 characters; the sAMAccountName is name$).")] string name,
+        [Description("DNS host name of the account, for example svc-web.corp.example.")] string dnsHostName,
+        [Description("Computers or groups that may retrieve the password (" + IdentityText + ")")] string[]? principalsAllowedToRetrieveManagedPassword = null,
+        [Description("Service principal names, for example HTTP/web.corp.example.")] string[]? servicePrincipalNames = null,
+        [Description("Distinguished name of the OU or container. Default: the Managed Service Accounts container.")] string? path = null,
+        [Description("Description.")] string? description = null,
+        [Description("Password change interval in days (can only be set at creation). Default: 30.")] int? managedPasswordIntervalInDays = null,
+        [Description(DomainText)] string? domain = null,
+        [Description(DryRunText)] bool dryRun = false,
+        CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
+    {
+        var target = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
+        var sam = name.Trim().TrimEnd('$') + "$";
+        var container = path ?? "CN=Managed Service Accounts," + target.DistinguishedName;
+        await CheckNewObjectAsync(target, container, sam, cancellationToken).ConfigureAwait(false);
+        var principals = new List<string>();
+        foreach (var principal in principalsAllowedToRetrieveManagedPassword ?? [])
+        {
+            principals.Add((await _ad.Identities.ResolveAsync(principal, ObjectKind.Any, target, cancellationToken).ConfigureAwait(false)).DistinguishedName);
+        }
+
+        var command = AdCommand.Create(AdCmdlets.NewADServiceAccount)
+            .With("Name", name.Trim().TrimEnd('$')).With("DNSHostName", dnsHostName).With("Path", container).With("Description", description)
+            .With("PrincipalsAllowedToRetrieveManagedPassword", principals.Count == 0 ? null : principals.ToArray())
+            .With("ServicePrincipalNames", servicePrincipalNames is { Length: > 0 } ? servicePrincipalNames : null)
+            .With("ManagedPasswordIntervalInDays", managedPasswordIntervalInDays);
+        var plannedDn = $"CN={EscapeRdn(name.Trim().TrimEnd('$'))},{container}";
+        var planned = new AdRecord { ["distinguishedName"] = plannedDn, ["sAMAccountName"] = sam, ["dNSHostName"] = dnsHostName, ["principalsAllowedToRetrieveManagedPassword"] = principals };
+        return await _engine.CreateAsync(Target(target, "ad_create_service_account"), command, "msDS-GroupManagedServiceAccount", plannedDn, planned, false, dryRun, null, cancellationToken).ConfigureAwait(false);
+    });
+
+    [McpServerTool(Name = "ad_create_password_policy", Title = "Create a fine-grained password policy", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Creates a fine-grained password policy (New-ADFineGrainedPasswordPolicy) and applies it to the given groups or users. Settings not given take the cmdlet's "
+        + "defaults. A lower precedence number wins when several policies apply. Change it later with ad_set_attributes (msDS-* attributes, msDS-PSOAppliesTo)." + Recorded)]
+    public Task<EditResult> CreatePasswordPolicy(
+        [Description("Name of the policy.")] string name,
+        [Description("Precedence (1 or more; lower wins).")] int precedence,
+        [Description("Groups or users the policy applies to (" + IdentityText + ")")] string[]? appliesTo = null,
+        [Description("Minimum password length.")] int? minPasswordLength = null,
+        [Description("Number of remembered passwords.")] int? passwordHistoryCount = null,
+        [Description("Passwords must meet complexity requirements.")] bool? complexityEnabled = null,
+        [Description("Store passwords with reversible encryption.")] bool? reversibleEncryptionEnabled = null,
+        [Description("Minimum password age in days.")] double? minPasswordAgeDays = null,
+        [Description("Maximum password age in days.")] double? maxPasswordAgeDays = null,
+        [Description("Failed logons before lockout (0 = never lock out).")] int? lockoutThreshold = null,
+        [Description("Lockout duration in minutes.")] double? lockoutDurationMinutes = null,
+        [Description("Window in minutes after which the failed logon count resets.")] double? lockoutObservationWindowMinutes = null,
+        [Description("Description.")] string? description = null,
+        [Description("Protect the policy from accidental deletion.")] bool protectedFromAccidentalDeletion = false,
+        [Description(DomainText)] string? domain = null,
+        [Description(DryRunText)] bool dryRun = false,
+        CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(name) || precedence < 1)
+        {
+            throw new ArgumentException("name and a precedence of 1 or more are required.");
+        }
+
+        var target = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
+        var subjects = new List<string>();
+        foreach (var subject in appliesTo ?? [])
+        {
+            subjects.Add((await _ad.Identities.ResolveAsync(subject, ObjectKind.Any, target, cancellationToken).ConfigureAwait(false)).DistinguishedName);
+        }
+
+        var command = AdCommand.Create(AdCmdlets.NewADFineGrainedPasswordPolicy)
+            .With("Name", name.Trim()).With("Precedence", precedence).With("Description", description)
+            .With("MinPasswordLength", minPasswordLength).With("PasswordHistoryCount", passwordHistoryCount).With("ComplexityEnabled", complexityEnabled)
+            .With("ReversibleEncryptionEnabled", reversibleEncryptionEnabled)
+            .With("MinPasswordAge", minPasswordAgeDays is { } minAge ? TimeSpan.FromDays(minAge) : null)
+            .With("MaxPasswordAge", maxPasswordAgeDays is { } maxAge ? TimeSpan.FromDays(maxAge) : null)
+            .With("LockoutThreshold", lockoutThreshold)
+            .With("LockoutDuration", lockoutDurationMinutes is { } duration ? TimeSpan.FromMinutes(duration) : null)
+            .With("LockoutObservationWindow", lockoutObservationWindowMinutes is { } window ? TimeSpan.FromMinutes(window) : null)
+            .With("ProtectedFromAccidentalDeletion", protectedFromAccidentalDeletion)
+            .With("OtherAttributes", subjects.Count == 0 ? null : new Hashtable { ["msDS-PSOAppliesTo"] = subjects.ToArray() });
+        var plannedDn = $"CN={EscapeRdn(name.Trim())},CN=Password Settings Container,CN=System,{target.DistinguishedName}";
+        var planned = new AdRecord { ["distinguishedName"] = plannedDn, ["precedence"] = precedence, ["appliesTo"] = subjects };
+        return await _engine.CreateAsync(Target(target, "ad_create_password_policy"), command, "msDS-PasswordSettings", plannedDn, planned, protectedFromAccidentalDeletion, dryRun, null, cancellationToken).ConfigureAwait(false);
+    });
+
     internal static string EscapeRdn(string value)
     {
         var sb = new StringBuilder();

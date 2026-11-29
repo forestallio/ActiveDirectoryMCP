@@ -59,6 +59,10 @@ public static partial class IdentityFilter
             : $"(|(sAMAccountName={e})(sAMAccountName={e}$)(name={e}))";
     }
 
+    public static bool IsDistinguishedName(string identity) => DnPattern().IsMatch(identity.Trim());
+
+    public static bool IsGuid(string identity) => Guid.TryParse(identity.Trim(), out _);
+
     [GeneratedRegex(@"^S-1-\d+(-\d+)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SidPattern();
 

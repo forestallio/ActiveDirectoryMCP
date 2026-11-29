@@ -36,8 +36,8 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
   - Windows Server: `Install-WindowsFeature RSAT-AD-PowerShell, GPMC`
   - Windows 10/11: `Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0` and `Add-WindowsCapability -Online -Name Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0`
 
-  The Group Policy module is needed only for the GPO tools (`ad_*gpo*`).
-- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445).
+  The Group Policy module is needed only for the GPO tools (`ad_*gpo*`). `ad_get_laps_password` uses the LAPS module that is part of Windows (Windows 10/11, Windows Server 2019 or later with the April 2023 update).
+- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain.
 - No .NET installation: the build output is self-contained.
 
 **Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, and linking a GPO needs write access to the OU. No credentials are stored.
@@ -178,12 +178,18 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_get_gpo_inheritance` | GPOs that apply to an OU or the domain, in precedence order, and whether inheritance is blocked |
 | `ad_get_gpo_registry_value` | Registry-based (Administrative Templates) settings configured in a GPO under a key |
 | `ad_list_deleted_objects` | Objects in the Deleted Objects container |
+| `ad_get_replication_status` | Inbound replication partners of every DC (last attempt, last success, result, consecutive failures) and recorded replication failures |
+| `ad_get_last_logon` | `lastLogon`, `badPwdCount` and `badPasswordTime` from every DC, the most recent logon, and `lastLogonTimestamp` |
+| `ad_get_laps_password` | Windows LAPS or legacy LAPS password of a computer (decrypted when the caller may), with expiration and history |
 
 **Edit (`ReadWrite` mode only)**
 
 | Tool | Purpose |
 |---|---|
 | `ad_create_user`, `ad_create_group`, `ad_create_ou` | Create an object. A user without a password is created disabled; `generatePassword=true` returns a random one |
+| `ad_create_computer`, `ad_create_service_account`, `ad_create_password_policy` | Pre-stage a computer account; create a group managed service account (gMSA); create a fine-grained password policy and apply it to groups or users |
+| `ad_create_object` | Create an object of any class, for example a contact or a subnet in the configuration partition |
+| `ad_set_object_acl` | Add or remove permission entries (with object types such as an attribute or an extended right, and inheritance), remove all entries of a trustee, disable or enable inheritance |
 | `ad_set_attributes` | Replace, add, remove or clear values of any attribute |
 | `ad_set_account_state` | Enable, disable, unlock, set or clear the expiration date |
 | `ad_reset_password` | Reset a password (given or generated), optionally require a change at next logon and unlock |
@@ -211,6 +217,8 @@ Every edit tool takes `dryRun=true` to preview: it reads the current values and 
 
 `ad_rollback_change` applies the inverse of a recorded change: previous attribute values are written back, created objects are deleted, deleted objects are restored from the Recycle Bin, moves, renames, membership and account-state changes are reversed. The target is found by objectGUID, so a later move or rename does not break it. If the object changed after the recorded change, nothing is done and the differences are returned; `force=true` rolls back anyway. A rollback is itself a recorded change and can be rolled back. Password resets and unlocks cannot be rolled back, and a deletion cannot be undone when the Recycle Bin is not enabled; the tools say so in their result.
 
+Permission changes (`ad_set_object_acl`) record the DACL before and after; rolling back writes the previous DACL back. The owner and the audit entries (SACL) are never changed.
+
 Group Policy changes follow the same model. A GPO setting, permission or restore is preceded by a `Backup-GPO`, whose ID is in the change record, so `ad_restore_gpo` can also bring back the whole GPO as it was. Rolling back a GPO deletion restores the GPO's directory object from the Recycle Bin, then its settings and permissions from the backup (same GUID), then its links. Name, status, links and inheritance blocking are attributes of the GPO or of the OU and are rolled back like attribute changes.
 
 `ad_rollback_changes` undoes several changes in one call, newest first, for example `session=current` for everything done through the running server. Changes that were already rolled back, and change + rollback pairs, are skipped; it stops at the first failure. Run it with `dryRun=true` first.
@@ -222,7 +230,7 @@ Group Policy changes follow the same model. A GPO setting, permission or restore
 
 ## Data handling and security
 
-- Tool results are sent to the LLM provider that your MCP client uses. If you ask for password, LAPS or BitLocker attributes, they are returned and sent there too, and so is a password generated by `ad_create_user` or `ad_reset_password`. That is the administrator's decision.
+- Tool results are sent to the LLM provider that your MCP client uses. If you ask for password, LAPS or BitLocker attributes, they are returned and sent there too, and so is a password generated by `ad_create_user` or `ad_reset_password` or returned by `ad_get_laps_password`. That is the administrator's decision.
 - Text stored in the directory (descriptions, notes, display names) is returned as data. Anyone who can write such attributes can try to steer an AI that reads them. The server never acts on that text itself, but your AI client might, so check what it proposes before it writes: keep the server read-only unless you need edits, use `dryRun`, and leave the client's tool approval prompts on.
 - Commands run through the ActiveDirectory module with bound parameters only; no script text is built from tool input.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
@@ -239,6 +247,7 @@ Group Policy changes follow the same model. A GPO setting, permission or restore
 | "Insufficient access rights" or "Access is denied" | The account lacks the Active Directory permission. Objects protected from accidental deletion need `removeProtection=true` to be deleted. |
 | A group with more than 5000 members fails in `ad_get_group_members` | Use `ad_search_objects` with the LDAP filter given in the error message. |
 | Results are cut off (`truncated: true`) | Narrow the query or raise `Limits:MaxResults`. |
+| `ad_set_object_acl` reports that the DACL is not in canonical order | Entries are out of the standard order (some tools write them that way). Reorder them once in Active Directory Users and Computers (open the Security tab and apply); the tool then works. |
 | `ad_rollback_changes` dry run shows a step as blocked | The check runs against the current state; a step that depends on an earlier rollback in the same list (for example deleting a GPO whose link is removed first) passes when the batch runs. |
 
 ## Update and uninstall
@@ -258,7 +267,7 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
 - `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
-- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback). Run them only in a lab.
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS). Run them only in a lab.
 
 Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 

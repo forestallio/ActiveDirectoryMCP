@@ -480,6 +480,8 @@ public sealed partial class EditEngine
                 var order = new List<Guid> { guid };
                 order.AddRange(((record.Details["descendants"] as JsonArray) ?? []).Select(n => Guid.Parse(n!.GetValue<string>())));
                 return await RestoreAsync(t, order, null, null, dryRun, ct, protect: record.Details["unprotected"]?.GetValue<bool>() == true).ConfigureAwait(false);
+            case ChangeOperations.AclChange:
+                return await RollbackAclAsync(t, record, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GpoCreate:
             case ChangeOperations.GpoUndelete:
                 return await DeleteGpoAsync(t, guid, dryRun, ct).ConfigureAwait(false);
@@ -581,6 +583,9 @@ public sealed partial class EditEngine
             case ChangeOperations.GpoRegistry:
             case ChangeOperations.GpoRestore:
                 problems.AddRange(await CheckGpoAsync(record, ct).ConfigureAwait(false));
+                break;
+            case ChangeOperations.AclChange:
+                problems.AddRange(await CheckAclAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.Delete:
                 var state = await DeletedStateAsync(server, guid, ct).ConfigureAwait(false);

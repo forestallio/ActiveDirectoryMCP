@@ -54,6 +54,48 @@ public sealed class SchemaGuidMap
         return guids.Distinct().Where(g => cache.TryGetValue(g, out var n) && n is not null).ToDictionary(g => g, g => cache[g]!);
     }
 
+    /// <summary>
+    /// GUID for an attribute or class (lDAPDisplayName, schemaIDGUID) or an extended right, property set or validated write
+    /// (name or displayName, rightsGuid). A GUID string is returned as is.
+    /// </summary>
+    public async Task<(Guid Guid, string Name)> ResolveNameAsync(DomainTarget domain, string nameOrGuid, CancellationToken cancellationToken)
+    {
+        var text = (nameOrGuid ?? string.Empty).Trim();
+        if (Guid.TryParse(text.Trim('{', '}'), out var direct))
+        {
+            var names = await ResolveAsync(domain, [direct], cancellationToken).ConfigureAwait(false);
+            return (direct, names.TryGetValue(direct, out var n) ? n : direct.ToString());
+        }
+
+        if (text.Length == 0)
+        {
+            throw new ArgumentException("An object type name is empty.");
+        }
+
+        var cache = _byForest.GetOrAdd(domain.Forest, _ => new ConcurrentDictionary<Guid, string?>());
+        var (schemaNc, configNc) = await NamingContextsAsync(domain, cancellationToken).ConfigureAwait(false);
+        var schema = await QueryAsync(domain, schemaNc, LdapFilter.Equal("lDAPDisplayName", text), ["lDAPDisplayName", "schemaIDGUID"], cancellationToken).ConfigureAwait(false);
+        if (schema.Count == 1 && TryGuidFromBase64(schema[0].GetString("schemaIDGUID"), out var schemaGuid))
+        {
+            var name = schema[0].GetString("lDAPDisplayName") ?? text;
+            cache[schemaGuid] = name;
+            return (schemaGuid, name);
+        }
+
+        var rightsFilter = LdapFilter.And("(objectClass=controlAccessRight)", LdapFilter.Or(LdapFilter.Equal("name", text), LdapFilter.Equal("displayName", text)));
+        var rights = await QueryAsync(domain, "CN=Extended-Rights," + configNc, rightsFilter, ["rightsGuid", "displayName"], cancellationToken).ConfigureAwait(false);
+        var match = rights.Select(r => (Guid: Guid.TryParse(r.GetString("rightsGuid"), out var g) ? g : Guid.Empty, Name: r.GetString("displayName") ?? text))
+            .Where(r => r.Guid != Guid.Empty)
+            .DistinctBy(r => r.Guid)
+            .ToList();
+        return match.Count switch
+        {
+            1 => (match[0].Guid, cache.GetOrAdd(match[0].Guid, match[0].Name) ?? match[0].Name),
+            0 => throw new ArgumentException($"'{text}' is not an attribute, class, property set, extended right or validated write in this forest. Give the lDAPDisplayName, the right's name or display name, or a GUID."),
+            _ => throw new ArgumentException($"'{text}' matches several rights: {string.Join(", ", match.Select(m => $"{m.Name} ({m.Guid})"))}. Give the GUID."),
+        };
+    }
+
     private async Task<(string Schema, string Config)> NamingContextsAsync(DomainTarget domain, CancellationToken cancellationToken)
     {
         if (_namingContexts.TryGetValue(domain.Forest, out var known))

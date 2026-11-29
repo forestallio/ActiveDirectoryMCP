@@ -24,6 +24,9 @@ public enum DsRights
     Synchronize = 0x100000,
     AccessSystemSecurity = 0x1000000,
     GenericAll = 0xF01FF,
+    GenericRead = 0x20094,
+    GenericWrite = 0x20028,
+    GenericExecute = 0x20004,
 }
 
 public sealed record RawAce(

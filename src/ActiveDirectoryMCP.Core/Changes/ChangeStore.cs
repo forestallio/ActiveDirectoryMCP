@@ -23,6 +23,7 @@ public static class ChangeOperations
     public const string GpoPermission = "GpoPermission";
     public const string GpoRegistry = "GpoRegistry";
     public const string GpoRestore = "GpoRestore";
+    public const string AclChange = "AclChange";
 }
 
 /// <summary>One change made by the server: what was done to which object (by GUID), the typed values before and after, and how to undo it.</summary>

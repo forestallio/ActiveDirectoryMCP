@@ -24,8 +24,8 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ILogger<SerialRunspaceExecutor> _logger;
     private readonly TimeSpan _timeout;
+    private readonly HashSet<string> _loadedModules = new(StringComparer.OrdinalIgnoreCase);
     private Runspace? _runspace;
-    private bool _groupPolicyLoaded;
 
     public SerialRunspaceExecutor(ILogger<SerialRunspaceExecutor> logger, TimeSpan timeout)
     {
@@ -44,9 +44,9 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         try
         {
             var runspace = EnsureRunspace();
-            if (AdCmdlets.RequiresGroupPolicy(command.Name))
+            if (AdCmdlets.RequiredModule(command.Name) is { } module)
             {
-                await EnsureGroupPolicyAsync(runspace, cancellationToken).ConfigureAwait(false);
+                await EnsureModuleAsync(runspace, module, cancellationToken).ConfigureAwait(false);
             }
 
             for (var attempt = 1; ; attempt++)
@@ -137,7 +137,7 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         }
 
         _runspace?.Dispose();
-        _groupPolicyLoaded = false;
+        _loadedModules.Clear();
 
         // The AD: drive is not used and would connect to a default DC at import.
         Environment.SetEnvironmentVariable("ADPS_LoadDefaultDrive", "0");
@@ -168,28 +168,33 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         return runspace;
     }
 
-    private async Task EnsureGroupPolicyAsync(Runspace runspace, CancellationToken cancellationToken)
+    private async Task EnsureModuleAsync(Runspace runspace, string module, CancellationToken cancellationToken)
     {
-        if (_groupPolicyLoaded)
+        if (_loadedModules.Contains(module))
         {
             return;
         }
 
         using var ps = PS.Create();
         ps.Runspace = runspace;
-        // Native load into .NET instead of the Windows PowerShell compatibility proxy (spike 2).
-        ps.AddCommand("Import-Module").AddParameter("Name", "GroupPolicy").AddParameter("SkipEditionCheck");
+        ps.AddCommand("Import-Module").AddParameter("Name", module);
+        if (string.Equals(module, "GroupPolicy", StringComparison.OrdinalIgnoreCase))
+        {
+            // Native load into .NET instead of the Windows PowerShell compatibility proxy (spike 2).
+            ps.AddParameter("SkipEditionCheck");
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         await ps.InvokeAsync().ConfigureAwait(false);
         if (ps.HadErrors)
         {
-            throw new AdCommandException(
-                AdErrorKind.ModuleMissing,
-                "Import-Module",
-                $"The GroupPolicy PowerShell module could not be loaded ({ps.Streams.Error[0]}). Install RSAT: Group Policy Management Tools.");
+            var hint = string.Equals(module, "LAPS", StringComparison.OrdinalIgnoreCase)
+                ? "The LAPS module is part of Windows (Windows 11, Windows 10 and Windows Server 2019 or later with the April 2023 update)."
+                : "Install RSAT: Group Policy Management Tools.";
+            throw new AdCommandException(AdErrorKind.ModuleMissing, "Import-Module", $"The {module} PowerShell module could not be loaded ({ps.Streams.Error[0]}). {hint}");
         }
 
-        _groupPolicyLoaded = true;
+        _loadedModules.Add(module);
     }
 
     internal static AdCommandException Classify(string command, Exception? exception, string message)
@@ -207,7 +212,8 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
             "ADIdentityNotFoundException" => AdErrorKind.NotFound,
             "UnauthorizedAccessException" => AdErrorKind.AccessDenied,
             _ when text.Contains("size limit", StringComparison.OrdinalIgnoreCase) => AdErrorKind.SizeLimit,
-            _ when text.Contains("Cannot find an object with identity", StringComparison.OrdinalIgnoreCase) => AdErrorKind.NotFound,
+            _ when text.Contains("Cannot find an object with identity", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Directory object not found", StringComparison.OrdinalIgnoreCase) => AdErrorKind.NotFound,
             _ when text.Contains("registry setting was not found", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("does not have a security principal", StringComparison.OrdinalIgnoreCase)
                 || (text.Contains("GPO", StringComparison.Ordinal) && text.Contains("was not found", StringComparison.OrdinalIgnoreCase)) => AdErrorKind.NotFound,
