@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json.Serialization;
+using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Execution;
 using ModelContextProtocol.Server;
 
@@ -19,8 +20,41 @@ public sealed class GpoTools
 {
     private const string DomainText = "DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain.";
     private readonly AdContext _ad;
+    private readonly ChangeStore _store;
 
-    public GpoTools(AdContext ad) => _ad = ad;
+    public GpoTools(AdContext ad, ChangeStore store)
+    {
+        _ad = ad;
+        _store = store;
+    }
+
+    [McpServerTool(Name = "ad_list_gpo_backups", Title = "List GPO backups in a folder", ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Lists the GPO backups in a folder on this machine, newest first: backup ID, GPO name and GUID, domain, domain controller, backup time and comment, read from "
+        + "each backup's bkupInfo.xml. The default folder is the server's own backup folder (ad_backup_gpo and the backups taken before GPO edits); any other folder, "
+        + "for example an extracted Microsoft security baseline, can be given. The IDs are for ad_restore_gpo and ad_import_gpo_settings. Nothing is changed.")]
+    public Task<ListResult<GpoBackupInfo>> ListGpoBackups(
+        [Description("Folder that holds the backups. Default: the server's backup folder.")] string? path = null,
+        [Description("Only backups of the GPO with this display name or GUID.")] string? gpo = null,
+        [Description("Items per page (default 50).")] int? pageSize = null,
+        [Description("nextCursor from a previous call. When set, the other parameters are ignored.")] string? cursor = null,
+        CancellationToken cancellationToken = default) => ToolRunner.RunAsync(() =>
+    {
+        if (!string.IsNullOrWhiteSpace(cursor))
+        {
+            return Task.FromResult(_ad.Continue<GpoBackupInfo>(cursor));
+        }
+
+        var folder = string.IsNullOrWhiteSpace(path) ? GpoBackupCatalog.DefaultFolder(_store) : path.Trim();
+        var backups = string.IsNullOrWhiteSpace(path) && !Directory.Exists(folder) ? [] : GpoBackupCatalog.List(folder);
+        if (!string.IsNullOrWhiteSpace(gpo))
+        {
+            var filter = gpo.Trim();
+            var byId = Guid.TryParse(filter.Trim('{', '}'), out var id);
+            backups = backups.Where(b => byId ? b.GpoId == id : string.Equals(b.GpoName, filter, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        return Task.FromResult(_ad.Paginate(backups, pageSize, Environment.MachineName, $"Backups in {folder}."));
+    });
 
     [McpServerTool(Name = "ad_list_gpos", Title = "List Group Policy Objects", ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("Lists the Group Policy Objects of a domain (Get-GPO -All) with status, owner, versions, WMI filter and the domain/OU links (enabled, enforced) read from gPLink. "

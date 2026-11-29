@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using System.Xml.Linq;
 using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Execution;
 using ActiveDirectoryMCP.Server.Tools;
@@ -379,7 +378,7 @@ public sealed partial class EditEngine
         Serialized(t, async ct =>
         {
             var folder = string.IsNullOrWhiteSpace(path) ? GpoBackupFolder : path;
-            var backupGpo = BackupGpoId(folder, backupId);
+            var backupGpo = GpoBackupCatalog.Get(folder, backupId).GpoId;
             if (backupGpo != id)
             {
                 throw new ArgumentException($"Backup {backupId} in {folder} is a backup of GPO {backupGpo}, not of {id}.");
@@ -406,6 +405,96 @@ public sealed partial class EditEngine
             var record = Save(t, ChangeOperations.GpoRestore, id, GpoLookup.GpcDn(t.Domain, id), "groupPolicyContainer", before, after, details, true, null);
             return new EditResult(record.ChangeId, false, ChangeOperations.GpoRestore, Label(name, id), id, Display(before), Display(after), true,
                 $"Restored from backup {backupId}; the state before it is in backup {previous.BackupId}. Rolling back restores that state as a whole.", t.Server, null);
+        }, ct);
+
+    /// <summary>
+    /// Imports all settings of a backup into an existing GPO (Import-GPO; PLAN §2 #29): every client-side extension, plus the GPO status and comment.
+    /// The GPO keeps its name, GUID, links and permissions. The target is backed up first, and rolling back restores that backup (like a restore).
+    /// </summary>
+    public Task<EditResult> ImportGpoSettingsAsync(
+        EditTarget t, Guid id, string? path, Guid? backupIdOrNull, string? backupGpoName, string? migrationTable, bool dryRun, CancellationToken ct) =>
+        Serialized(t, async ct =>
+        {
+            var folder = string.IsNullOrWhiteSpace(path) ? GpoBackupFolder : path.Trim();
+            var backup = backupIdOrNull is { } given ? GpoBackupCatalog.Get(folder, given)
+                : !string.IsNullOrWhiteSpace(backupGpoName) ? GpoBackupCatalog.NewestOf(folder, backupGpoName.Trim())
+                : throw new ArgumentException("Give backupId or backupGpoName.");
+            var backupId = backup.BackupId;
+            var before = await GpoSnapshotAsync(t, id, ct).ConfigureAwait(false);
+            var name = Text(before, "displayName") ?? id.ToString();
+            var source = $"backup {backupId} of '{backup.GpoName}'" + (backup.Domain is null ? string.Empty : $" ({backup.Domain})")
+                + (backup.BackupTime is null ? string.Empty : $", taken {backup.BackupTime}");
+            var table = migrationTable is null ? string.Empty : $" Migration table: {migrationTable}.";
+            if (dryRun)
+            {
+                return new EditResult(null, true, ChangeOperations.GpoImport, Label(name, id), id, Display(before), null, true,
+                    $"Would back up '{name}', then replace all of its settings, its status and its comment with those of {source}. "
+                    + "Its name, GUID, links and permissions stay." + table, t.Server, null);
+            }
+
+            var previous = await BackupCoreAsync(t, id, "ActiveDirectoryMCP: before import", ct).ConfigureAwait(false);
+            await _ad.RunAsync(
+                Gp(AdCmdlets.ImportGPO, t).With("BackupId", backupId).With("Path", folder).With("TargetGuid", id).With("MigrationTable", migrationTable).Writes(),
+                ct).ConfigureAwait(false);
+            var after = await GpoSnapshotAsync(t, id, ct).ConfigureAwait(false);
+            var details = new JsonObject
+            {
+                ["backupId"] = backupId.ToString(),
+                ["backupPath"] = folder,
+                ["backupGpoName"] = backup.GpoName,
+                ["backupGpoId"] = backup.GpoId.ToString(),
+                ["backupDomain"] = backup.Domain,
+                ["migrationTable"] = migrationTable,
+                ["previousBackupId"] = previous.BackupId.ToString(),
+                ["previousBackupPath"] = GpoBackupFolder,
+            };
+            var record = Save(t, ChangeOperations.GpoImport, id, GpoLookup.GpcDn(t.Domain, id), "groupPolicyContainer", before, after, details, true, null);
+            return new EditResult(record.ChangeId, false, ChangeOperations.GpoImport, Label(name, id), id, Display(before), Display(after), true,
+                $"Imported the settings of {source}; the state before it is in backup {previous.BackupId}. Rolling back restores that state as a whole." + table,
+                t.Server, null);
+        }, ct);
+
+    /// <summary>
+    /// Copies a GPO with all its settings into a new GPO (Copy-GPO; PLAN §2 #29), in the same or another domain. Links are not copied; permissions only with
+    /// copyAcl. Recorded in the target domain like a GPO creation: rolling back deletes the copy (after a backup, so that is reversible too).
+    /// </summary>
+    public Task<EditResult> CopyGpoAsync(EditTarget source, Guid sourceId, EditTarget t, string name, bool copyAcl, string? migrationTable, bool dryRun, CancellationToken ct) =>
+        Serialized(t, async ct =>
+        {
+            if (await GpoLookup.TryGetAsync(_ad, t.Domain, t.Server, name, ct).ConfigureAwait(false) is { } existing)
+            {
+                throw new ArgumentException($"A GPO named '{name}' already exists in {t.Domain.DnsName} ({GpoLookup.IdOf(existing)}).");
+            }
+
+            var sourceName = await GpoNameAsync(source, sourceId, ct).ConfigureAwait(false);
+            var into = string.Equals(source.Domain.DnsName, t.Domain.DnsName, StringComparison.OrdinalIgnoreCase) ? string.Empty : $" in {t.Domain.DnsName}";
+            var acl = copyAcl ? "with the permissions of the source" : "with default permissions";
+            var table = migrationTable is null ? string.Empty : $" Migration table: {migrationTable}.";
+            if (dryRun)
+            {
+                return new EditResult(null, true, ChangeOperations.GpoCopy, name, null, new AdRecord(), new AdRecord { ["displayName"] = name }, true,
+                    $"Would create the GPO '{name}'{into} with all settings of '{sourceName}' ({source.Domain.DnsName}), {acl}. Links are not copied." + table, t.Server, null);
+            }
+
+            var command = AdCommand.Create(AdCmdlets.CopyGPO)
+                .With("SourceGuid", sourceId).With("TargetName", name)
+                .With("SourceDomain", source.Domain.DnsName).With("TargetDomain", t.Domain.DnsName)
+                .With("SourceDomainController", source.Server).With("TargetDomainController", t.Server)
+                .With("MigrationTable", migrationTable).Switch("CopyAcl", copyAcl).Writes();
+            var id = GpoLookup.IdOf((await _ad.RunAsync(command, ct).ConfigureAwait(false)).Single());
+            var after = await GpoSnapshotAsync(t, id, ct).ConfigureAwait(false);
+            var details = new JsonObject
+            {
+                ["name"] = name,
+                ["sourceGuid"] = sourceId.ToString(),
+                ["sourceName"] = sourceName,
+                ["sourceDomain"] = source.Domain.DnsName,
+                ["copyAcl"] = copyAcl,
+                ["migrationTable"] = migrationTable,
+            };
+            var record = Save(t, ChangeOperations.GpoCopy, id, GpoLookup.GpcDn(t.Domain, id), "groupPolicyContainer", [], after, details, true, null);
+            return new EditResult(record.ChangeId, false, ChangeOperations.GpoCopy, Label(name, id), id, new AdRecord(), Display(after), true,
+                $"Copied from '{sourceName}' ({source.Domain.DnsName}) {acl}.{table} The copy is not linked; use ad_set_gpo_link.", t.Server, null);
         }, ct);
 
     internal static object CoerceRegistryValue(string type, object? value)
@@ -501,8 +590,10 @@ public sealed partial class EditEngine
         switch (record.Operation)
         {
             case ChangeOperations.GpoCreate:
+            case ChangeOperations.GpoCopy:
             case ChangeOperations.GpoUndelete:
             case ChangeOperations.GpoRestore:
+            case ChangeOperations.GpoImport:
             case ChangeOperations.GpoPermission:
             case ChangeOperations.GpoRegistry:
                 if (!exists)
@@ -511,7 +602,7 @@ public sealed partial class EditEngine
                     break;
                 }
 
-                if (record.Operation == ChangeOperations.GpoCreate)
+                if (record.Operation is ChangeOperations.GpoCreate or ChangeOperations.GpoCopy)
                 {
                     var links = await GpoLookup.LinksAsync(_ad, domain, record.Server, id, ct).ConfigureAwait(false);
                     problems.AddRange(links.Select(l => $"the GPO is linked to {l.Target}"));
@@ -528,7 +619,7 @@ public sealed partial class EditEngine
                     Compare(record.After, now, "type", problems);
                     Compare(record.After, now, "value", problems);
                 }
-                else if (record.Operation is ChangeOperations.GpoRestore or ChangeOperations.GpoUndelete)
+                else if (record.Operation is ChangeOperations.GpoRestore or ChangeOperations.GpoImport or ChangeOperations.GpoUndelete)
                 {
                     // Rolling these back replaces the whole GPO from a backup. GPO versions only grow, so a version that moved since the change means
                     // settings were changed later: refused unless every later change of this GPO recorded here was itself rolled back.
@@ -612,19 +703,6 @@ public sealed partial class EditEngine
             t.Server);
     }
 
-    /// <summary>GPO GUID recorded in a backup's bkupInfo.xml, to make sure a restore goes to the intended GPO.</summary>
-    private static Guid BackupGpoId(string folder, Guid backupId)
-    {
-        var info = Path.Combine(folder, "{" + backupId.ToString().ToUpperInvariant() + "}", "bkupInfo.xml");
-        if (!File.Exists(info))
-        {
-            throw new ArgumentException($"Backup {backupId} was not found in {folder} (no {info}).");
-        }
-
-        var value = XDocument.Load(info).Descendants().FirstOrDefault(e => e.Name.LocalName == "GPOGuid")?.Value;
-        return Guid.TryParse(value?.Trim().Trim('{', '}'), out var g) ? g : throw new ArgumentException($"{info} has no GPOGuid.");
-    }
-
     private async Task<JsonObject> GpoSnapshotAsync(EditTarget t, Guid id, CancellationToken ct)
     {
         var gpo = await GpoLookup.GetAsync(_ad, t.Domain, t.Server, id.ToString(), ct).ConfigureAwait(false);
@@ -632,6 +710,7 @@ public sealed partial class EditEngine
         return new JsonObject
         {
             ["displayName"] = TypedValue.Encode(gpo.GetString("DisplayName")),
+            ["description"] = TypedValue.Encode(gpo.GetString("Description")),
             ["gpoStatus"] = TypedValue.Encode(gpo.GetString("GpoStatus")),
             ["userVersion"] = TypedValue.Encode(GpoLookup.Version(gpo, "User")),
             ["computerVersion"] = TypedValue.Encode(GpoLookup.Version(gpo, "Computer")),

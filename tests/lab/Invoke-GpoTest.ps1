@@ -5,8 +5,10 @@
 .DESCRIPTION
     Starts the server in ReadWrite mode and talks MCP JSON-RPC to it over stdio (scripts/McpStdioClient.ps1). Creates a work OU
     below the seeded test OU and a GPO named admcp-e2e-gpo-<time>, runs every GPO tool against them and rolls each change back,
-    deletes the GPO and brings it back with the same GUID, then removes everything with one ad_rollback_changes call for the
-    server session. The GPO is linked only to the work OU. Run on the lab management machine as an account that can create GPOs.
+    deletes the GPO and brings it back with the same GUID, copies it to a staging GPO, changes the copy and imports its settings
+    back into the original (and rolls that back), then removes everything with one ad_rollback_changes call for the server session.
+    The GPO is linked only to the work OU. With -TargetDomain it also copies the GPO to that domain and deletes the copy again.
+    Run on the lab management machine as an account that can create GPOs.
 
 .EXAMPLE
     .\Invoke-GpoTest.ps1 -ServerExe C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe -LabDomain corp.example
@@ -17,6 +19,8 @@ param(
     [Parameter(Mandatory)][string]$LabDomain,
     [string]$OuName = 'ActiveDirectoryMCP-Test',
     [string]$FilterGroup = 'admcp-g-level1',
+    # Optional: another domain of the forest or of a trust, for a cross-domain ad_copy_gpo.
+    [string]$TargetDomain,
     [string]$WorkFolder = (Join-Path $env:TEMP 'admcp-gpo-test'),
     [int]$TimeoutSeconds = 180
 )
@@ -71,8 +75,8 @@ function Inheritance { Call 'ad_get_gpo_inheritance' @{ target = $state.Ou; doma
 function Permission([string]$Trustee) { , @((Gpo).permissions | Where-Object { $_.trustee -eq $Trustee }) }
 
 $gpoTools = 'ad_create_gpo', 'ad_delete_gpo', 'ad_set_gpo', 'ad_set_gpo_link', 'ad_set_gpo_inheritance', 'ad_set_gpo_permission', 'ad_set_gpo_registry_value',
-'ad_backup_gpo', 'ad_restore_gpo', 'ad_rollback_changes'
-$readTools = 'ad_get_gpo', 'ad_get_gpo_inheritance', 'ad_get_gpo_registry_value'
+'ad_backup_gpo', 'ad_restore_gpo', 'ad_copy_gpo', 'ad_import_gpo_settings', 'ad_rollback_changes'
+$readTools = 'ad_get_gpo', 'ad_get_gpo_inheritance', 'ad_get_gpo_registry_value', 'ad_list_gpo_backups'
 
 Check 'ReadOnly mode: GPO read tools only' {
     $ro = Start-McpServer -Exe $ServerExe -Environment @{ ADMCP__Audit__Path = "$run\audit-ro" } -TimeoutSeconds $TimeoutSeconds -ClientName admcp-gpo-test
@@ -194,6 +198,63 @@ try {
         "restored id=$($g.gpo.Id) links=$(@($g.links).Count)"
     }
 
+    Check 'ad_copy_gpo: staging copy with the settings, without links; copyAcl copy and its rollback' {
+        $staging = "$($state.Name)-staging"
+        $dry = Call 'ad_copy_gpo' @{ source = $state.GpoId; name = $staging; dryRun = $true; domain = $LabDomain }
+        Assert-True ($dry.dryRun -and -not $dry.changeId -and $dry.note -match 'default permissions') "dry run: $($dry.note)"
+        $c = Call 'ad_copy_gpo' @{ source = $state.GpoId; name = $staging; domain = $LabDomain }
+        $state.StagingId = "$($c.targetGuid)"
+        $s = Call 'ad_get_gpo' @{ gpo = $state.StagingId; domain = $LabDomain }
+        Assert-True ($s.gpo.DisplayName -eq $staging -and @($s.links).Count -eq 0) "staging: $($s.gpo.DisplayName) links=$(@($s.links).Count)"
+        $v = @((Call 'ad_get_gpo_registry_value' @{ gpo = $state.StagingId; key = $machineKey; valueName = 'Enabled'; domain = $LabDomain }).values)
+        Assert-True ("$($v[0].value)" -eq '0') "staging Enabled: $($v | ConvertTo-Json -Compress)"
+        Expect-Error 'ad_copy_gpo' @{ source = $state.GpoId; name = $staging; domain = $LabDomain } 'already exists' | Out-Null
+
+        $p = Call 'ad_set_gpo_permission' @{ gpo = $state.GpoId; trustee = $FilterGroup; trusteeType = 'Group'; permission = 'GpoEdit'; domain = $LabDomain }
+        $acl = Call 'ad_copy_gpo' @{ source = $state.GpoId; name = "$($state.Name)-acl"; copyAcl = $true; domain = $LabDomain }
+        $aclPerm = @((Call 'ad_get_gpo' @{ gpo = "$($acl.targetGuid)"; domain = $LabDomain }).permissions | Where-Object { $_.trustee -eq $FilterGroup })
+        $stagingPerm = @($s.permissions | Where-Object { $_.trustee -eq $FilterGroup })
+        Assert-True ($aclPerm.Count -eq 1 -and $aclPerm[0].permission -eq 'GpoEdit' -and $stagingPerm.Count -eq 0) "copyAcl: $($aclPerm | ConvertTo-Json -Compress)"
+        Rollback $acl.changeId | Out-Null
+        Expect-Error 'ad_get_gpo' @{ gpo = "$($acl.targetGuid)"; domain = $LabDomain } $null | Out-Null
+        Rollback $p.changeId | Out-Null
+        "staging=$($state.StagingId); copyAcl copy deleted by its rollback"
+    }
+
+    if ($TargetDomain) {
+        Check "ad_copy_gpo to another domain ($TargetDomain) and its rollback" {
+            $x = Call 'ad_copy_gpo' @{ source = $state.GpoId; name = "$($state.Name)-x"; targetDomain = $TargetDomain; domain = $LabDomain }
+            $v = @((Call 'ad_get_gpo_registry_value' @{ gpo = "$($x.targetGuid)"; key = $machineKey; valueName = 'Enabled'; domain = $TargetDomain }).values)
+            Assert-True ("$($v[0].value)" -eq '0') "copy in ${TargetDomain}: $($v | ConvertTo-Json -Compress)"
+            Rollback $x.changeId | Out-Null
+            Expect-Error 'ad_get_gpo' @{ gpo = "$($x.targetGuid)"; domain = $TargetDomain } $null | Out-Null
+            "copied to $TargetDomain and deleted again"
+        }
+    }
+
+    Check 'ad_list_gpo_backups and ad_import_gpo_settings: the staging change goes into the original; rollback restores it' {
+        Call 'ad_set_gpo_registry_value' @{ gpo = $state.StagingId; key = $machineKey; valueName = 'Enabled'; type = 'DWord'; value = 5; domain = $LabDomain } | Out-Null
+        Call 'ad_set_gpo_registry_value' @{ gpo = $state.StagingId; key = $machineKey; valueName = 'Staged'; type = 'String'; value = 'yes'; domain = $LabDomain } | Out-Null
+        $b = Call 'ad_backup_gpo' @{ gpo = $state.StagingId; comment = 'staging ready'; domain = $LabDomain }
+        $list = Call 'ad_list_gpo_backups' @{ gpo = $state.StagingId }
+        Assert-True ("$($list.items[0].backupId)" -eq "$($b.backupId)" -and $list.items[0].comment -eq 'staging ready') "list: $($list.items | ConvertTo-Json -Compress)"
+        $staging = $list.items[0].gpoName
+
+        $dry = Call 'ad_import_gpo_settings' @{ gpo = $state.GpoId; backupGpoName = $staging; dryRun = $true; domain = $LabDomain }
+        Assert-True ($dry.dryRun -and $dry.note -match 'replace all' -and $dry.note -match "$($b.backupId)") "dry run: $($dry.note)"
+        Assert-True ("$((Reg $machineKey 'Enabled')[0].value)" -eq '0') 'dry run changed the GPO'
+        Expect-Error 'ad_import_gpo_settings' @{ gpo = $state.GpoId; domain = $LabDomain } 'backupId or backupGpoName' | Out-Null
+
+        $i = Call 'ad_import_gpo_settings' @{ gpo = $state.GpoId; backupGpoName = $staging; domain = $LabDomain }
+        $g = Gpo
+        Assert-True ("$((Reg $machineKey 'Enabled')[0].value)" -eq '5' -and "$((Reg $machineKey 'Staged')[0].value)" -eq 'yes') 'import did not bring the staging settings'
+        Assert-True ($g.gpo.DisplayName -eq $state.Name -and @($g.links | Where-Object { $_.target -eq $state.Ou }).Count -eq 1) "name or link changed: $($g.gpo.DisplayName)"
+        Rollback $i.changeId | Out-Null
+        Assert-True ("$((Reg $machineKey 'Enabled')[0].value)" -eq '0' -and (Reg $machineKey 'Staged').Count -eq 0) 'rollback of the import did not restore the settings'
+        Assert-True (@((Gpo).links | Where-Object { $_.target -eq $state.Ou }).Count -eq 1) 'link lost after the rollback'
+        "imported backup $($b.backupId) of $staging; rolled back"
+    }
+
     Check 'ad_rollback_changes session=current: dry run, then everything' {
         $dry = Call 'ad_rollback_changes' @{ session = 'current'; dryRun = $true }
         Assert-True ($dry.dryRun -and $dry.selected -ge 20) "dry run selected $($dry.selected)"
@@ -202,11 +263,16 @@ try {
         Assert-True (-not $r.stopped -and $failed.Count -eq 0) "stopped: $(($failed | ForEach-Object { "$($_.tool) $($_.status): $($_.note)" }) -join ' | ')"
         Expect-Error 'ad_get_gpo' @{ gpo = $state.GpoId; domain = $LabDomain } $null | Out-Null
         Expect-Error 'ad_get_object' @{ identity = $state.Ou; domain = $LabDomain } $null | Out-Null
+        if ($state.StagingId) { Expect-Error 'ad_get_gpo' @{ gpo = $state.StagingId; domain = $LabDomain } $null | Out-Null }
         "selected=$($r.selected) rolledBack=$($r.rolledBack) skipped=$($r.skipped)"
     }
 }
 finally {
     # Leave nothing behind if a check failed half-way.
+    if ($state.StagingId) {
+        $left = Invoke-Tool 'ad_get_gpo' @{ gpo = $state.StagingId; domain = $LabDomain }
+        if (-not $left.isError) { Invoke-Tool 'ad_delete_gpo' @{ gpo = $state.StagingId; domain = $LabDomain } | Out-Null; Write-Warning "Cleanup: deleted GPO $($state.StagingId)" }
+    }
     if ($state.GpoId) {
         $left = Invoke-Tool 'ad_get_gpo' @{ gpo = $state.GpoId; domain = $LabDomain }
         if (-not $left.isError) { Invoke-Tool 'ad_delete_gpo' @{ gpo = $state.GpoId; domain = $LabDomain } | Out-Null; Write-Warning "Cleanup: deleted GPO $($state.GpoId)" }

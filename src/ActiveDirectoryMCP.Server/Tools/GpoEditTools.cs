@@ -138,7 +138,7 @@ public sealed class GpoEditTools
     [McpServerTool(Name = "ad_set_gpo_registry_value", Title = "Change a registry-based GPO setting", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Changes one registry-based policy setting (Administrative Templates) in a GPO: Set writes a value (Set-GPRegistryValue), Disable makes the policy delete the "
         + "value on clients, Remove takes the value out of the GPO (not configured). HKLM keys are Computer Configuration, HKCU keys User Configuration. Security settings, "
-        + "audit policy, scripts and preferences are not supported. A backup is taken first." + Recorded)]
+        + "audit policy, scripts and preferences cannot be set one by one; ad_import_gpo_settings brings them from a backup of another GPO. A backup is taken first." + Recorded)]
     public Task<EditResult> SetGpoRegistryValue(
         [Description(GpoText)] string gpo,
         [Description("Registry key, for example HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU.")] string key,
@@ -168,8 +168,9 @@ public sealed class GpoEditTools
     });
 
     [McpServerTool(Name = "ad_restore_gpo", Title = "Restore a GPO from a backup", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Restores an existing GPO's settings and permissions from a backup (Restore-GPO); links are not changed. Backup IDs come from ad_backup_gpo or from the "
-        + "backupId in the change records of GPO edits. The current state is backed up first, so ad_rollback_change can undo the restore." + Recorded)]
+    [Description("Restores an existing GPO's settings and permissions from a backup of that same GPO (Restore-GPO); links are not changed. Backup IDs come from ad_backup_gpo, "
+        + "ad_list_gpo_backups or the backupId in the change records of GPO edits. For a backup of another GPO use ad_import_gpo_settings. The current state is backed "
+        + "up first, so ad_rollback_change can undo the restore." + Recorded)]
     public Task<EditResult> RestoreGpo(
         [Description(GpoText)] string gpo,
         [Description("Backup ID (GUID).")] string backupId,
@@ -185,6 +186,69 @@ public sealed class GpoEditTools
 
         return Run(gpo, domain, "ad_restore_gpo", (t, id) => _engine.RestoreGpoAsync(t, id, backup, path, dryRun, cancellationToken), cancellationToken);
     }
+
+    [McpServerTool(Name = "ad_import_gpo_settings", Title = "Import settings into a GPO from a backup", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Replaces all settings of an existing GPO with the settings of a GPO backup (Import-GPO): every kind of setting, including security settings, audit policy, "
+        + "preferences and scripts, and also the GPO status and comment. The GPO keeps its name, GUID, links and permissions. The backup can come from another GPO, domain "
+        + "or forest: a staging copy (ad_copy_gpo, changed and then backed up with ad_backup_gpo), a template GPO or a Microsoft security baseline; ad_list_gpo_backups "
+        + "lists the backups in a folder. The GPO is backed up first, so ad_rollback_change can bring back its previous settings." + Recorded)]
+    public Task<EditResult> ImportGpoSettings(
+        [Description(GpoText + " Its settings are replaced.")] string gpo,
+        [Description("Backup ID (GUID). Give this or backupGpoName.")] string? backupId = null,
+        [Description("Display name of the backed-up GPO: the newest backup of that GPO in the folder is used. Give this or backupId.")] string? backupGpoName = null,
+        [Description("Folder that holds the backup. Default: the server's backup folder.")] string? path = null,
+        [Description("Path of a migration table (.migtable) that maps security principals and UNC paths, for a backup from another domain or forest.")] string? migrationTable = null,
+        [Description(DomainText)] string? domain = null,
+        [Description(DryRunText)] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+    {
+        Guid? backup = null;
+        if (!string.IsNullOrWhiteSpace(backupId))
+        {
+            if (!Guid.TryParse(backupId.Trim().Trim('{', '}'), out var parsed))
+            {
+                return ToolRunner.RunAsync<EditResult>(() => throw new ArgumentException($"backupId '{backupId}' is not a GUID."));
+            }
+
+            backup = parsed;
+        }
+
+        if (backup is null == string.IsNullOrWhiteSpace(backupGpoName))
+        {
+            return ToolRunner.RunAsync<EditResult>(() => throw new ArgumentException("Give either backupId or backupGpoName."));
+        }
+
+        return Run(gpo, domain, "ad_import_gpo_settings",
+            (t, id) => _engine.ImportGpoSettingsAsync(t, id, path, backup, backupGpoName, Blank(migrationTable), dryRun, cancellationToken), cancellationToken);
+    }
+
+    [McpServerTool(Name = "ad_copy_gpo", Title = "Copy a GPO", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Creates a new GPO with all settings of an existing GPO (Copy-GPO), in the same domain or in another domain of the forest or of a trust: for example a "
+        + "staging copy to change and test before its settings go into the original with ad_backup_gpo and ad_import_gpo_settings. Permissions are copied only with "
+        + "copyAcl; links are not copied, so the copy applies nowhere until ad_set_gpo_link links it." + Recorded)]
+    public Task<EditResult> CopyGpo(
+        [Description(GpoText + " The GPO to copy.")] string source,
+        [Description("Display name of the new GPO.")] string name,
+        [Description("true: copy the permissions of the source; false (default): the new GPO gets the default permissions.")] bool copyAcl = false,
+        [Description("Domain of the new GPO (DNS or NetBIOS name, same rules as domain). Default: the domain of the source.")] string? targetDomain = null,
+        [Description("Path of a migration table (.migtable) that maps security principals and UNC paths, for a copy to another domain.")] string? migrationTable = null,
+        [Description(DomainText + " This is the domain of the source GPO.")] string? domain = null,
+        [Description(DryRunText)] bool dryRun = false,
+        CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("name is empty.");
+        }
+
+        var from = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
+        var sourceId = GpoLookup.IdOf(await GpoLookup.GetAsync(_ad, from, from.Server, source, cancellationToken).ConfigureAwait(false));
+        var to = string.IsNullOrWhiteSpace(targetDomain) ? from : await _ad.Domains.ResolveAsync(targetDomain, cancellationToken).ConfigureAwait(false);
+        return await _engine.CopyGpoAsync(Target(from, "ad_copy_gpo"), sourceId, Target(to, "ad_copy_gpo"), name.Trim(), copyAcl, Blank(migrationTable), dryRun, cancellationToken)
+            .ConfigureAwait(false);
+    });
+
+    private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 
     private Task<EditResult> Run(string gpo, string? domain, string tool, Func<EditTarget, Guid, Task<EditResult>> action, CancellationToken cancellationToken) =>
         ToolRunner.RunAsync(async () =>

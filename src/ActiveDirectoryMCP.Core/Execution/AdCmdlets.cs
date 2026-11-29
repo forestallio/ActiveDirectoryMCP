@@ -61,6 +61,8 @@ public static class AdCmdlets
     public const string RenameGPO = "Rename-GPO";
     public const string BackupGPO = "Backup-GPO";
     public const string RestoreGPO = "Restore-GPO";
+    public const string ImportGPO = "Import-GPO";
+    public const string CopyGPO = "Copy-GPO";
     public const string NewGPLink = "New-GPLink";
     public const string SetGPLink = "Set-GPLink";
     public const string RemoveGPLink = "Remove-GPLink";
@@ -72,7 +74,7 @@ public static class AdCmdlets
     private static readonly HashSet<string> GroupPolicyCmdlets = new(StringComparer.OrdinalIgnoreCase)
     {
         GetGPO, GetGPOReport, GetGPInheritance, GetGPPermission, GetGPRegistryValue,
-        NewGPO, RemoveGPO, RenameGPO, BackupGPO, RestoreGPO, NewGPLink, SetGPLink, RemoveGPLink, SetGPInheritance, SetGPPermission,
+        NewGPO, RemoveGPO, RenameGPO, BackupGPO, RestoreGPO, ImportGPO, CopyGPO, NewGPLink, SetGPLink, RemoveGPLink, SetGPInheritance, SetGPPermission,
         SetGPRegistryValue, RemoveGPRegistryValue,
     };
 

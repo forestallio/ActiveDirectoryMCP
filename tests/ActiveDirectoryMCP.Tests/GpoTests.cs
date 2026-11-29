@@ -8,16 +8,77 @@ using ActiveDirectoryMCP.Server.Tools;
 
 namespace ActiveDirectoryMCP.Tests;
 
-/// <summary>Fake GroupPolicy cmdlets on top of <see cref="FakeDirectory"/>: one GPO with registry-based settings.</summary>
+/// <summary>One GPO of <see cref="FakeGroupPolicy"/>: settings are registry values; every write raises the computer version.</summary>
+internal sealed class FakeGpo
+{
+    public required Guid Id { get; init; }
+
+    public required string Name { get; set; }
+
+    public string Status { get; set; } = "AllSettingsEnabled";
+
+    public string? Description { get; set; }
+
+    public int Version { get; set; }
+
+    public Dictionary<string, (string State, string Type, object? Value)> Registry { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Settings, status and comment of another GPO (what Import-GPO and Restore-GPO take over).</summary>
+    public void TakeSettings(FakeGpo from)
+    {
+        Registry.Clear();
+        foreach (var (k, v) in from.Registry)
+        {
+            Registry[k] = v;
+        }
+
+        Status = from.Status;
+        Description = from.Description;
+        Version++;
+    }
+
+    public FakeGpo Snapshot(Guid id, string name)
+    {
+        var copy = new FakeGpo { Id = id, Name = name, Status = Status, Description = Description, Version = Version };
+        foreach (var (k, v) in Registry)
+        {
+            copy.Registry[k] = v;
+        }
+
+        return copy;
+    }
+}
+
+/// <summary>
+/// Fake GroupPolicy cmdlets on top of <see cref="FakeDirectory"/>: GPOs with registry-based settings, backups written to disk as bkupInfo.xml
+/// (as Backup-GPO does), Restore-GPO, Import-GPO, Copy-GPO and links for the link checks.
+/// </summary>
 internal sealed class FakeGroupPolicy
 {
     public static readonly Guid GpoId = Guid.Parse("11111111-2222-3333-4444-555555555555");
+    private static readonly DateTime BackupClock = new(2026, 11, 29, 10, 0, 0, DateTimeKind.Utc);
 
-    public Dictionary<string, (string State, string Type, object? Value)> Registry { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public FakeGroupPolicy() => Gpos[GpoId] = new FakeGpo { Id = GpoId, Name = "Test GPO" };
+
+    public Dictionary<Guid, FakeGpo> Gpos { get; } = [];
+
+    public Dictionary<Guid, FakeGpo> Backups { get; } = [];
+
+    /// <summary>GPO GUID -> distinguished name of the OU it is linked to.</summary>
+    public Dictionary<Guid, string> Links { get; } = [];
+
+    public Dictionary<string, (string State, string Type, object? Value)> Registry => Gpos[GpoId].Registry;
 
     public List<AdCommand> Commands { get; } = [];
 
     public FakeDirectory Directory { get; } = new();
+
+    public FakeGpo Add(string name)
+    {
+        var gpo = new FakeGpo { Id = Guid.NewGuid(), Name = name };
+        Gpos[gpo.Id] = gpo;
+        return gpo;
+    }
 
     public IReadOnlyList<AdRecord> Handle(AdCommand command)
     {
@@ -27,32 +88,84 @@ internal sealed class FakeGroupPolicy
         switch (command.Name)
         {
             case AdCmdlets.GetGPO:
+                var gpo = command.GetParameter("Guid") is Guid id ? Gpos.GetValueOrDefault(id)
+                    : Gpos.Values.FirstOrDefault(g => string.Equals(g.Name, command.GetParameter("Name") as string, StringComparison.OrdinalIgnoreCase));
+                if (gpo is null)
+                {
+                    throw new AdCommandException(AdErrorKind.NotFound, command.Name, "The GPO was not found in the domain.");
+                }
+
                 return [new AdRecord
                 {
-                    ["Id"] = GpoId,
-                    ["DisplayName"] = "Test GPO",
-                    ["GpoStatus"] = "AllSettingsEnabled",
+                    ["Id"] = gpo.Id,
+                    ["DisplayName"] = gpo.Name,
+                    ["Description"] = gpo.Description,
+                    ["GpoStatus"] = gpo.Status,
                     ["User"] = new AdRecord { ["DSVersion"] = 0 },
-                    ["Computer"] = new AdRecord { ["DSVersion"] = Registry.Count },
+                    ["Computer"] = new AdRecord { ["DSVersion"] = gpo.Version },
                 }];
             case AdCmdlets.BackupGPO:
-                return [new AdRecord { ["Id"] = Guid.NewGuid(), ["GpoId"] = GpoId, ["DisplayName"] = "Test GPO", ["BackupDirectory"] = "x" }];
+                var source = Gpos[(Guid)command.GetParameter("Guid")!];
+                var backupId = Guid.NewGuid();
+                var folder = (string)command.GetParameter("Path")!;
+                Backups[backupId] = source.Snapshot(source.Id, source.Name);
+                WriteManifest(folder, backupId, source, command.GetParameter("Comment") as string);
+                return [new AdRecord { ["Id"] = backupId, ["GpoId"] = source.Id, ["DisplayName"] = source.Name, ["BackupDirectory"] = folder }];
+            case AdCmdlets.RestoreGPO:
+                var restored = Backups[(Guid)command.GetParameter("BackupId")!];
+                Gpos[restored.Id].TakeSettings(restored);
+                return [];
+            case AdCmdlets.ImportGPO:
+                Gpos[(Guid)command.GetParameter("TargetGuid")!].TakeSettings(Backups[(Guid)command.GetParameter("BackupId")!]);
+                return [];
+            case AdCmdlets.CopyGPO:
+                var original = Gpos[(Guid)command.GetParameter("SourceGuid")!];
+                var copy = original.Snapshot(Guid.NewGuid(), (string)command.GetParameter("TargetName")!);
+                copy.Version = 1;
+                Gpos[copy.Id] = copy;
+                return [new AdRecord { ["Id"] = copy.Id, ["DisplayName"] = copy.Name }];
+            case AdCmdlets.GetADObject when command.GetParameter("LDAPFilter") is string filter && filter.StartsWith("(gPLink=", StringComparison.Ordinal):
+                return Links.Where(l => filter.Contains(l.Key.ToString(), StringComparison.OrdinalIgnoreCase))
+                    .Select(l => new AdRecord { ["DistinguishedName"] = l.Value, ["ObjectGUID"] = Guid.NewGuid() }).ToList();
+            case AdCmdlets.GetGPInheritance:
+                var som = (string)command.GetParameter("Target")!;
+                var linked = Links.Where(l => l.Value == som).Select(l => (object?)new AdRecord
+                {
+                    ["GpoId"] = l.Key, ["DisplayName"] = Gpos[l.Key].Name, ["Order"] = 1, ["Enabled"] = true, ["Enforced"] = false,
+                }).ToList();
+                return [new AdRecord { ["Path"] = som, ["GpoLinks"] = linked }];
             case AdCmdlets.GetGPRegistryValue:
-                if (!Registry.TryGetValue($"{key}\\{name}", out var v))
+                if (!Of(command).Registry.TryGetValue($"{key}\\{name}", out var v))
                 {
                     throw new AdCommandException(AdErrorKind.NotFound, command.Name, "The following Group Policy registry setting was not found.");
                 }
 
                 return [new AdRecord { ["ValueName"] = name, ["PolicyState"] = v.State, ["Type"] = v.Type, ["Value"] = v.Value }];
             case AdCmdlets.SetGPRegistryValue:
-                Registry[$"{key}\\{name}"] = command.HasSwitch("Disable") ? ("Delete", "String", string.Empty) : ("Set", (string)command.GetParameter("Type")!, command.GetParameter("Value"));
+                Of(command).Registry[$"{key}\\{name}"] = command.HasSwitch("Disable") ? ("Delete", "String", string.Empty) : ("Set", (string)command.GetParameter("Type")!, command.GetParameter("Value"));
+                Of(command).Version++;
                 return [];
             case AdCmdlets.RemoveGPRegistryValue:
-                Registry.Remove($"{key}\\{name}");
+                Of(command).Registry.Remove($"{key}\\{name}");
+                Of(command).Version++;
                 return [];
             default:
                 return Directory.Handle(command);
         }
+    }
+
+    private FakeGpo Of(AdCommand command) => Gpos[command.GetParameter("Guid") as Guid? ?? GpoId];
+
+    private void WriteManifest(string folder, Guid backupId, FakeGpo gpo, string? comment)
+    {
+        var dir = System.IO.Directory.CreateDirectory(Path.Combine(folder, "{" + backupId.ToString().ToUpperInvariant() + "}"));
+        var time = BackupClock.AddSeconds(Backups.Count).ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        File.WriteAllText(Path.Combine(dir.FullName, "bkupInfo.xml"),
+            "<BackupInst xmlns=\"http://www.microsoft.com/GroupPolicy/GPOOperations/Manifest\">"
+            + $"<GPOGuid><![CDATA[{{{gpo.Id}}}]]></GPOGuid><GPODomain><![CDATA[corp.example]]></GPODomain>"
+            + $"<GPODomainController><![CDATA[dc1.corp.example]]></GPODomainController><BackupTime><![CDATA[{time}]]></BackupTime>"
+            + $"<ID><![CDATA[{{{backupId.ToString().ToUpperInvariant()}}}]]></ID><Comment><![CDATA[{comment}]]></Comment>"
+            + $"<GPODisplayName><![CDATA[{gpo.Name}]]></GPODisplayName></BackupInst>");
     }
 }
 

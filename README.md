@@ -179,6 +179,7 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_get_gpo` | One GPO with status, versions, links and permissions |
 | `ad_get_gpo_inheritance` | GPOs that apply to an OU or the domain, in precedence order, and whether inheritance is blocked |
 | `ad_get_gpo_registry_value` | Registry-based (Administrative Templates) settings configured in a GPO under a key |
+| `ad_list_gpo_backups` | GPO backups in a folder on this machine (the server's own backup folder by default, or any folder such as an extracted security baseline), newest first |
 | `ad_list_deleted_objects` | Objects in the Deleted Objects container |
 | `ad_get_replication_status` | Inbound replication partners of every DC (last attempt, last success, result, consecutive failures) and recorded replication failures |
 | `ad_get_last_logon` | `lastLogon`, `badPwdCount` and `badPasswordTime` from every DC, the most recent logon, and `lastLogonTimestamp` |
@@ -212,6 +213,8 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_set_gpo_permission` | Permission of a user, group or computer on a GPO, including security filtering |
 | `ad_set_gpo_registry_value` | Set, disable or remove a registry-based policy setting |
 | `ad_backup_gpo`, `ad_restore_gpo` | Back up a GPO; restore a GPO's settings and permissions from a backup |
+| `ad_copy_gpo` | Copy a GPO with all its settings into a new, unlinked GPO, in the same or another domain; permissions only with `copyAcl` |
+| `ad_import_gpo_settings` | Replace all settings of a GPO with those of a backup of another GPO: every kind of setting, including security settings, audit policy, preferences and scripts |
 | `ad_add_dns_record`, `ad_remove_dns_record` | Add an A, AAAA, CNAME, PTR, MX, SRV or TXT record; remove the records of a name that match the given data, or all of them |
 | `ad_set_dns_record` | Make one record the only record of its name and type: change an address, retarget a CNAME, change a TTL |
 | `ad_create_dns_zone`, `ad_delete_dns_zone` | Create an AD-integrated primary zone (forward, or reverse from a network ID); delete a zone with its records (restorable from the Recycle Bin) |
@@ -227,7 +230,14 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_rollback_changes` | Undo several changes, newest first: a list, everything since a time, or everything of a server session |
 | `ad_list_changes` | Recorded changes on this machine, newest first |
 
-Group Policy editing covers what the Microsoft GroupPolicy module can do. Security settings (user rights, restricted groups, security options), audit policy, scripts, Group Policy Preferences, software installation, WMI filters and site links are not supported.
+Group Policy editing covers what the Microsoft GroupPolicy module can do. Registry-based settings (Administrative Templates) can be changed one by one. Every other kind of setting (security settings such as user rights, restricted groups and security options, audit policy, scripts, Group Policy Preferences, software installation) cannot be written one by one, but whole sets of them move between GPOs with `ad_copy_gpo` and `ad_import_gpo_settings`. A typical change, like a check-out and check-in:
+
+1. `ad_copy_gpo` makes an unlinked staging copy of the GPO.
+2. Change the copy: registry-based settings with `ad_set_gpo_registry_value`, everything else in the Group Policy Management Editor. Link it to a test OU if you want to try it.
+3. Compare the two with `ad_get_gpo_report`.
+4. `ad_backup_gpo` backs up the copy, and `ad_import_gpo_settings` puts its settings into the original. The original keeps its name, GUID, links and permissions, and `ad_rollback_change` brings back its previous settings.
+
+The same import applies a template GPO or a Microsoft security baseline, which ships as GPO backups (`ad_list_gpo_backups` with the extracted folder). A backup from another domain or forest may need a migration table (`migrationTable`) for its accounts and UNC paths. WMI filters and site links are not supported.
 
 DNS editing covers records of the types above and AD-integrated primary zones. DNS server settings (forwarders, scavenging, conditional forwarders, zone transfers, DNSSEC) are not supported.
 
@@ -249,7 +259,7 @@ Deleting an object below an OU and rolling it back restores the subtree, the obj
 
 Security descriptor changes (`ad_set_object_acl`) write only the parts that change (owner, DACL, SACL) and record them before and after; rolling back writes those parts back. They are written with System.DirectoryServices over LDAP, bound to the object by its GUID, because the ActiveDirectory module writes only the DACL.
 
-Group Policy changes follow the same model. A GPO setting, permission or restore is preceded by a `Backup-GPO`, whose ID is in the change record, so `ad_restore_gpo` can also bring back the whole GPO as it was. Rolling back a GPO deletion restores the GPO's directory object from the Recycle Bin, then its settings and permissions from the backup (same GUID), then its links by the OUs' GUIDs; a link that cannot be restored is listed in the result. Rolling back a GPO restore, or the undo of a GPO deletion, replaces the whole GPO from a backup, so it is refused when the GPO's version changed afterwards, unless every later change of that GPO recorded on this machine was rolled back. Name, status, links and inheritance blocking are attributes of the GPO or of the OU and are rolled back like attribute changes.
+Group Policy changes follow the same model. A GPO setting, permission or restore is preceded by a `Backup-GPO`, whose ID is in the change record, so `ad_restore_gpo` can also bring back the whole GPO as it was. Rolling back a GPO deletion restores the GPO's directory object from the Recycle Bin, then its settings and permissions from the backup (same GUID), then its links by the OUs' GUIDs; a link that cannot be restored is listed in the result. An import of settings (`ad_import_gpo_settings`) is preceded by a backup of the target and rolls back like a restore. Rolling back a GPO restore or import, or the undo of a GPO deletion, replaces the whole GPO from a backup, so it is refused when the GPO's version changed afterwards, unless every later change of that GPO recorded on this machine was rolled back. Rolling back a copy (`ad_copy_gpo`) deletes the copy, after a backup; it stops while the copy is linked. Name, status, links and inheritance blocking are attributes of the GPO or of the OU and are rolled back like attribute changes.
 
 DNS record changes record the records of the name and type before and after. Rolling one back undoes only what that change did: it removes the records it added and adds back, with their old TTL, the records it removed; records that someone else added to the same name stay. It stops when a record the change added is gone or one it removed is back. Rolling back a zone deletion restores the zone's directory object from the Recycle Bin under its original name, then its record objects, then has the DNS server load it again: the same zone with its records, timestamps and permissions. This works for AD-integrated primary zones with the Recycle Bin enabled.
 
@@ -287,6 +297,7 @@ On the CA, only a certificate hold can be undone: rolling back a hold releases t
 |---|---|
 | The client lists no tools, or the server "failed to start" | Check the path to `ActiveDirectoryMCP.exe` (doubled backslashes in JSON) and restart the client. The server's diagnostic output is in the client's MCP log (Claude Desktop: `%APPDATA%\Claude\logs`; VS Code: the MCP output channel; Claude Code: `claude --debug`). |
 | Edit tools are missing | `Mode` is not `ReadWrite`. `admcp://config/effective` shows the mode in effect. |
+| Some tools are missing in the client, for example in Cursor | Some clients pass only a limited number of tools to the model; Cursor has long allowed 40 across all MCP servers. This server lists 31 tools in `ReadOnly` mode and 76 in `ReadWrite` mode. Turn off the tools you do not need in the client's MCP settings. Claude Code loads large tool lists on demand. |
 | "The ActiveDirectory PowerShell module could not be loaded" | Install RSAT: Active Directory module for Windows PowerShell (see [Requirements](#requirements)). |
 | "The GroupPolicy PowerShell module could not be loaded" | Install Group Policy Management Tools (GPMC). |
 | "The DnsServer PowerShell module could not be loaded" | Install RSAT: DNS Server Tools (see [Requirements](#requirements)). |
@@ -322,7 +333,7 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
 - `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
-- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback) and `Invoke-AdcsTest.ps1` (CA and template reads, template copy, settings, Enroll right, publish, rollback chain; needs an enterprise CA) and `Invoke-CaTest.ps1` (the CA itself: requests with certreq, approve, deny, hold and release, revoke, CRL, settings, permissions, restart; changes the lab CA and restores it). Run them only in a lab.
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, staging copy and import, batch rollback; `-TargetDomain` adds a copy to another domain) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback) and `Invoke-AdcsTest.ps1` (CA and template reads, template copy, settings, Enroll right, publish, rollback chain; needs an enterprise CA) and `Invoke-CaTest.ps1` (the CA itself: requests with certreq, approve, deny, hold and release, revoke, CRL, settings, permissions, restart; changes the lab CA and restores it). Run them only in a lab.
 
 Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 
