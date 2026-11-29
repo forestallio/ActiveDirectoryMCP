@@ -17,6 +17,8 @@ internal sealed class FakeGpoFiles : IGpoFiles
 
     public List<(Guid Gpo, bool Add, Guid Extension)> Saves { get; } = [];
 
+    public List<bool> SavedMachine { get; } = [];
+
     public bool FailSave { get; set; }
 
     public static string Key(Guid gpo, string path) => $"{gpo}|{path}";
@@ -24,8 +26,11 @@ internal sealed class FakeGpoFiles : IGpoFiles
     public Task<string?> ReadTextAsync(string server, string domain, Guid gpo, string relativePath, CancellationToken cancellationToken) =>
         Task.FromResult(Files.TryGetValue(Key(gpo, relativePath), out var text) ? text : null);
 
-    public Task WriteTextAsync(string server, string domain, Guid gpo, string relativePath, string text, CancellationToken cancellationToken)
+    public Dictionary<string, System.Text.Encoding> Encodings { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public Task WriteTextAsync(string server, string domain, Guid gpo, string relativePath, string text, System.Text.Encoding encoding, CancellationToken cancellationToken)
     {
+        Encodings[Key(gpo, relativePath)] = encoding;
         EditScope.Wrote("write " + relativePath);
         Files[Key(gpo, relativePath)] = text;
         return Task.CompletedTask;
@@ -47,6 +52,7 @@ internal sealed class FakeGpoFiles : IGpoFiles
         }
 
         Saves.Add((gpo, add, extension));
+        SavedMachine.Add(machine);
         return Task.CompletedTask;
     }
 }

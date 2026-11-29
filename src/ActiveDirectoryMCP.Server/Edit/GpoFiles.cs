@@ -25,14 +25,14 @@ public sealed class GpoFiles : IGpoFiles
         return Limited($"read {path}", false, () => File.Exists(path) ? File.ReadAllText(path) : null, cancellationToken);
     }
 
-    public Task WriteTextAsync(string server, string domain, Guid gpo, string relativePath, string text, CancellationToken cancellationToken)
+    public Task WriteTextAsync(string server, string domain, Guid gpo, string relativePath, string text, Encoding encoding, CancellationToken cancellationToken)
     {
         var path = PathOf(server, domain, gpo, relativePath);
         EditScope.Wrote($"write {path}");
         return Limited($"write {path}", true, () =>
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, text, Encoding.Unicode);
+            File.WriteAllText(path, text, encoding);
             return true;
         }, cancellationToken);
     }

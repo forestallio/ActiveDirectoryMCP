@@ -201,6 +201,19 @@ public sealed class GpoTransferTests : IDisposable
         Assert.Throws<ArgumentException>(() => GpoBackupCatalog.List(Path.Combine(_folder, "missing")));
     }
 
+    [Fact]
+    public void Backups_of_the_same_second_are_ordered_by_when_their_manifest_was_written()
+    {
+        // Lab 2026-11-29: two backups before edits and the one asked for, all in one second, came out in the wrong order.
+        var second = new DateTime(2026, 11, 29, 17, 47, 17, DateTimeKind.Utc);
+        GpoBackupInfo Backup(string comment) => new(Guid.NewGuid(), Guid.Empty, "Staging", "corp.example", null, "2026-11-29T17:47:17", comment);
+        var (first, ready, last) = (Backup("before an edit"), Backup("staging ready"), Backup("before the next edit"));
+
+        var list = GpoBackupCatalog.Newest([(first, second.AddMilliseconds(324)), (last, second.AddMilliseconds(955)), (ready, second.AddMilliseconds(502))]);
+
+        Assert.Equal([last, ready, first], list);
+    }
+
     [Theory]
     [InlineData(AdCmdlets.ImportGPO)]
     [InlineData(AdCmdlets.CopyGPO)]

@@ -579,6 +579,8 @@ public sealed partial class EditEngine
                 return await RollbackGpoRegistryAsync(t, record, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GpoSecurity:
                 return await RollbackGpoSecurityAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.GpoPreference:
+                return await RollbackGpoPreferenceAsync(t, record, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GpoRestore:
             case ChangeOperations.GpoImport:
                 return await RestoreGpoAsync(t, guid, Guid.Parse(record.Details["previousBackupId"]!.GetValue<string>()), record.Details["previousBackupPath"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
@@ -704,6 +706,7 @@ public sealed partial class EditEngine
             case ChangeOperations.GpoRestore:
             case ChangeOperations.GpoImport:
             case ChangeOperations.GpoSecurity:
+            case ChangeOperations.GpoPreference:
                 problems.AddRange(await CheckGpoAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.AclChange:

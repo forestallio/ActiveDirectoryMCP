@@ -59,7 +59,7 @@ public sealed partial class EditEngine
             var backup = await BackupCoreAsync(t, id, "ActiveDirectoryMCP: before a security setting change", ct).ConfigureAwait(false);
             if (template.HasSettings)
             {
-                await _gpoFiles.WriteTextAsync(t.Server, t.Domain.DnsName, id, SecurityTemplatePath, template.Format(), ct).ConfigureAwait(false);
+                await _gpoFiles.WriteTextAsync(t.Server, t.Domain.DnsName, id, SecurityTemplatePath, template.Format(), System.Text.Encoding.Unicode, ct).ConfigureAwait(false);
             }
             else
             {

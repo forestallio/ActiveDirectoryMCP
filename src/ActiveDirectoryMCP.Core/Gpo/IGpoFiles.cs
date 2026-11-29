@@ -9,8 +9,11 @@ public interface IGpoFiles
     /// <summary>The file's text from \\server\SYSVOL\domain\Policies\{GUID}, null when it does not exist.</summary>
     Task<string?> ReadTextAsync(string server, string domain, Guid gpo, string relativePath, CancellationToken cancellationToken);
 
-    /// <summary>Writes the file as UTF-16 with a byte order mark (the format of security templates), creating its folder.</summary>
-    Task WriteTextAsync(string server, string domain, Guid gpo, string relativePath, string text, CancellationToken cancellationToken);
+    /// <summary>
+    /// Writes the file with the given encoding and its byte order mark (UTF-16 for security templates, UTF-8 for preference XML files, as GPMC writes them),
+    /// creating its folder.
+    /// </summary>
+    Task WriteTextAsync(string server, string domain, Guid gpo, string relativePath, string text, System.Text.Encoding encoding, CancellationToken cancellationToken);
 
     Task DeleteAsync(string server, string domain, Guid gpo, string relativePath, CancellationToken cancellationToken);
 

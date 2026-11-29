@@ -23,13 +23,13 @@ internal static class GpoBackupCatalog
             throw new ArgumentException($"The backup folder {folder} does not exist.");
         }
 
-        var backups = new List<GpoBackupInfo>();
+        var backups = new List<(GpoBackupInfo Backup, DateTime Written)>();
         foreach (var directory in Directory.EnumerateDirectories(folder))
         {
             var manifest = Path.Combine(directory, "bkupInfo.xml");
             if (File.Exists(manifest) && TryLoad(manifest) is { } backup)
             {
-                backups.Add(backup);
+                backups.Add((backup, File.GetLastWriteTimeUtc(manifest)));
             }
         }
 
@@ -53,8 +53,13 @@ internal static class GpoBackupCatalog
         List(folder).FirstOrDefault(b => string.Equals(b.GpoName, gpoName, StringComparison.OrdinalIgnoreCase))
         ?? throw new ArgumentException($"No backup of a GPO named '{gpoName}' was found in {folder}.");
 
-    internal static IReadOnlyList<GpoBackupInfo> Newest(IEnumerable<GpoBackupInfo> backups) =>
-        backups.OrderByDescending(b => SortTime(b.BackupTime)).ThenBy(b => b.GpoName, StringComparer.OrdinalIgnoreCase).ToList();
+    /// <summary>
+    /// Newest first. BackupTime has whole seconds and the server takes several backups a second (one before each GPO edit), so backups of the same second
+    /// are ordered by when their manifest was written (lab 2026-11-29: three backups of one GPO in one second).
+    /// </summary>
+    internal static IReadOnlyList<GpoBackupInfo> Newest(IEnumerable<(GpoBackupInfo Backup, DateTime Written)> backups) =>
+        backups.OrderByDescending(b => SortTime(b.Backup.BackupTime)).ThenByDescending(b => b.Written).ThenBy(b => b.Backup.GpoName, StringComparer.OrdinalIgnoreCase)
+            .Select(b => b.Backup).ToList();
 
     internal static GpoBackupInfo? Parse(XDocument manifest)
     {

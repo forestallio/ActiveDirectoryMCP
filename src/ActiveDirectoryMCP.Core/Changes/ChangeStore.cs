@@ -26,6 +26,7 @@ public static class ChangeOperations
     public const string GpoImport = "GpoImport";
     public const string GpoCopy = "GpoCopy";
     public const string GpoSecurity = "GpoSecurity";
+    public const string GpoPreference = "GpoPreference";
     public const string AclChange = "AclChange";
     public const string DnsRecord = "DnsRecord";
     public const string DnsZoneCreate = "DnsZoneCreate";
