@@ -14,7 +14,7 @@ using ActiveDirectoryMCP.Server.Tools;
 
 namespace ActiveDirectoryMCP.Tests;
 
-/// <summary>Behaviour fixed after the code and security review (PLAN §2 #27, §11 Faz 9).</summary>
+/// <summary>Behaviour fixed after the code and security review (PLAN §2 #27, §11 Phase 9).</summary>
 public sealed class ReviewFixTests : IDisposable
 {
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "admcp-review-tests-" + Guid.NewGuid().ToString("N"));

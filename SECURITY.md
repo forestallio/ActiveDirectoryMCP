@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report vulnerabilities privately to the maintainers. Do not open a public issue. Once the project is hosted on GitLab, use a confidential issue.
+Please report vulnerabilities privately. Do not open a public issue. Open a [confidential issue](https://gitlab.com/forestall/ActiveDirectoryMCP/-/issues/new?issue[confidential]=true) on GitLab instead (or tick "This issue is confidential" when you create one): only the maintainers can see it.
 
 Include the affected commit or version, the steps to reproduce, and the impact.
 

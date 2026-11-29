@@ -1,4 +1,4 @@
-﻿// Faz 0 spike 1: minimal stdio MCP server on .NET 10 with the official MCP C# SDK.
+﻿// Phase 0 spike 1: minimal stdio MCP server on .NET 10 with the official MCP C# SDK.
 using System.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;

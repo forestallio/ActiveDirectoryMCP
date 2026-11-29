@@ -1,4 +1,4 @@
-﻿// Faz 0 spike 2: ActiveDirectory and GroupPolicy modules inside a Microsoft.PowerShell.SDK 7.6 runspace on .NET 10.
+﻿// Phase 0 spike 2: ActiveDirectory and GroupPolicy modules inside a Microsoft.PowerShell.SDK 7.6 runspace on .NET 10.
 // Commands are built only with AddCommand/AddParameter. Prints a JSON report to stdout (this is not an MCP server).
 // Usage: Spike2.PsAd [--domains other.example,third.example]
 using System.Collections;

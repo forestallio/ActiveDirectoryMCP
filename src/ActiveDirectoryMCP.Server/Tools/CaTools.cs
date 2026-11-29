@@ -33,7 +33,7 @@ public sealed record CaStatusResult(
 
 public sealed record CaRequestResult(AdRecord Request, AdRecord? Certificate, string Server);
 
-/// <summary>The CA itself (adım B, PLAN §7.8): status, settings, permissions and the request/certificate database, through certadm COM. Data only.</summary>
+/// <summary>The CA itself (step B, PLAN §7.8): status, settings, permissions and the request/certificate database, through certadm COM. Data only.</summary>
 [McpServerToolType]
 public sealed class CaTools
 {

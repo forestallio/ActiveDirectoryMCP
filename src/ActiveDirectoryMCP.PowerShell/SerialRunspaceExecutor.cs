@@ -10,7 +10,7 @@ namespace ActiveDirectoryMCP.PowerShell;
 
 /// <summary>
 /// Runs AD cmdlets in one PowerShell runspace, one command at a time. The ActiveDirectory module keeps a process-wide
-/// session cache that is not safe for parallel runspaces (Faz 0 spike 2), so commands are queued.
+/// session cache that is not safe for parallel runspaces (Phase 0 spike 2), so commands are queued.
 /// </summary>
 public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
 {

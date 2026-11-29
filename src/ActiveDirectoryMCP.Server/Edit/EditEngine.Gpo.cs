@@ -547,7 +547,7 @@ public sealed partial class EditEngine
         throw new ArgumentException($"Registry key '{key}' must start with HKLM\\ (Computer Configuration) or HKCU\\ (User Configuration).");
     }
 
-    /// <summary>Order in which to roll back a selection of changes, and why some are skipped (PLAN §6.4, toplu).</summary>
+    /// <summary>Order in which to roll back a selection of changes, and why some are skipped (PLAN §6.4, batch rollback).</summary>
     internal static IReadOnlyList<(ChangeRecord Record, string? SkipReason)> PlanRollback(IEnumerable<ChangeRecord> selected, Func<string, ChangeRecord?>? lookup = null)
     {
         var set = selected.ToList();

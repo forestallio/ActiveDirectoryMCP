@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    End-to-end test of the permission, object creation and status tools (PLAN Faz 5) in a lab domain.
+    End-to-end test of the permission, object creation and status tools (PLAN Phase 5) in a lab domain.
 
 .DESCRIPTION
     Starts the server in ReadWrite mode over stdio (scripts/McpStdioClient.ps1). Creates a work OU below the seeded test OU, edits its

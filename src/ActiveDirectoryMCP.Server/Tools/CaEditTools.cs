@@ -41,7 +41,7 @@ public enum CaAccessType
     Deny,
 }
 
-/// <summary>CA-side edit tools (adım B, PLAN §7.8). Registered only when Mode is ReadWrite.</summary>
+/// <summary>CA-side edit tools (step B, PLAN §7.8). Registered only when Mode is ReadWrite.</summary>
 [McpServerToolType]
 public sealed class CaEditTools
 {

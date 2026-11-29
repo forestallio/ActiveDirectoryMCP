@@ -1,21 +1,74 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
+
+<img src="assets/icon.svg" width="96" height="96" alt="ActiveDirectoryMCP">
 
 # ActiveDirectoryMCP
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects, Group Policy Objects, AD-integrated DNS and AD CS certificate templates.
+**Let your AI assistant search, explain and change on-premises Active Directory, with every change recorded and reversible.**
 
-> **Status:** early development (0.1.0). Read-only, edit, Group Policy, DNS, AD CS (templates and the CA itself) and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20server-black)](https://modelcontextprotocol.io)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows%20x64-0078D4)](#requirements)
+[![Status: early development](https://img.shields.io/badge/status-early%20development-orange)](#status)
 
-## Design in short
+</div>
 
-- **Data in, data out.** The server returns the data that is asked for and makes the change that is asked for. It does not rate risk, protect "Tier-0" objects or hide attributes. Authorization comes only from Active Directory ACLs on the caller's identity.
-- **Read-only by default.** Edit tools are registered only when `Mode` is `ReadWrite`.
-- **Reversible edits.** Every edit tool supports `dryRun`, returns before and after values, and is recorded in a local change log, so it can be undone with `ad_rollback_change`.
-- **Built on Microsoft components.** The official MCP C# SDK and the ActiveDirectory PowerShell module hosted in-process (AD Web Services, TCP 9389).
-- **Source only.** No binaries are published; you build it yourself.
+ActiveDirectoryMCP is a local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor and others) work with directory objects, permissions, Group Policy, AD-integrated DNS and Active Directory Certificate Services.
+
+## What you can ask
+
+Once the server is connected, you talk to your assistant in plain language and it calls the tools:
+
+- *"Which enabled users in the Sales OU have not signed in for 90 days? Are any of them in privileged groups?"*
+- *"Who can reset passwords in the Helpdesk OU, and is that permission set on the OU or inherited?"*
+- *"Create a GPO that adds the Helpdesk group to the local Administrators group of the servers, link it to the Servers OU, and show me a dry run first."*
+- *"Which certificate templates let the requester supply the subject, and who may enroll in them?"*
+- *"Copy the baseline GPO to a staging copy, raise the minimum password length there, and import it back when I say so."*
+- *"Undo the last three changes you made."*
+
+## Highlights
+
+- **Reversible edits.** Every edit supports `dryRun`, returns the values before and after, and is written to a local change log. `ad_rollback_change` and `ad_rollback_changes` undo one change or a whole session, and refuse when the object changed again in the meantime.
+- **Read-only by default.** Edit tools exist only when `Mode` is `ReadWrite`; otherwise the server cannot change anything.
+- **Data in, data out.** The server returns the data that is asked for and makes the change that is asked for. It does not rate risk, protect "Tier-0" objects or hide attributes: authorization comes only from Active Directory ACLs on the caller's identity, and the analysis belongs to your assistant.
+- **Built on Microsoft components.** The official MCP C# SDK and the ActiveDirectory and GroupPolicy PowerShell modules, hosted in-process (AD Web Services, TCP 9389). PowerShell commands are built from bound parameters only, never from script text.
+- **No stored credentials, no cloud service.** The server acts as the signed-in Windows user. Nothing leaves the machine except what your MCP client sends to its model.
+- **Source only.** No binaries are published; you build it yourself in one command.
+
+## What it covers
+
+| Area | Read | Change (`ReadWrite` mode) |
+|---|---|---|
+| Directory objects | Search with LDAP filters (also forest-wide), object details, group membership (also nested), OU tree, deleted objects, domain and password policy, attribute replication metadata, replication status, last logon, Windows LAPS passwords | Create, modify, move, rename, delete and restore (Recycle Bin) users, groups, computers, contacts, OUs, gMSAs, password settings objects and subnets; enable, disable and unlock accounts; group membership; password reset |
+| Permissions | DACL with inheritance, owner, SACL (audit entries) | Add and remove entries, owner, auditing, inheritance |
+| Group Policy | GPOs, links, inheritance, reports, permissions, registry settings, security settings, Advanced Audit Policy, preferences (registry, local users and groups, services), backups | Create, link, enable, delete and restore GPOs; registry-based settings, security settings, audit subcategories and those preferences one by one; backup and restore; staging copies and imports for every other kind of setting |
+| DNS (AD-integrated) | Zones and records, also searched by name or data | Add, change and remove records; create and delete zones (a deleted zone comes back with its records through rollback) |
+| AD CS | Enterprise CAs, NTAuth, certificate templates with flags and permissions, the CA's status, settings, permissions and request database | Copy and change templates, publish them; approve and deny requests, revoke certificates or put them on hold and release them, publish CRLs, CA settings and permissions, restart the CA service |
+| Changes | The change log | Roll back one change or a selection, with a dry run |
+
+36 tools in read-only mode, 90 in `ReadWrite` mode: see [Tools](#tools) and the generated reference in [docs/tools.md](docs/tools.md).
+
+## Quick start
+
+On a domain-joined Windows machine with RSAT and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
+
+```powershell
+git clone https://gitlab.com/forestall/ActiveDirectoryMCP.git
+cd ActiveDirectoryMCP
+dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o C:\ActiveDirectoryMCP
+claude mcp add activedirectory --scope user -- C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe
+```
+
+Then ask your assistant: *"Using the activedirectory tools, show the domain info."* Add `-e ADMCP__Mode=ReadWrite` to the last command when you want the edit tools. The sections below explain each step and the other MCP clients.
+
+## Status
+
+Early development (0.1.0). The read-only, edit, Group Policy, DNS, AD CS and rollback tools work: they are covered by unit tests and by end-to-end tests against a lab with a child domain, a trusted forest and an enterprise CA ([tests/lab](tests/lab)). There are no releases yet: build from source. Interfaces may still change. Try it in a lab or with a read-only account first.
 
 ## Contents
 
+- [What you can ask](#what-you-can-ask) · [Highlights](#highlights) · [What it covers](#what-it-covers) · [Quick start](#quick-start) · [Status](#status)
 - [Requirements](#requirements)
 - [Build and install](#build-and-install)
 - [Connect an MCP client](#connect-an-mcp-client)
@@ -27,6 +80,8 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
 - [Troubleshooting](#troubleshooting)
 - [Update and uninstall](#update-and-uninstall)
 - [Development](#development)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Requirements
 
@@ -51,7 +106,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
 2. Get the source and publish it to a folder:
 
    ```powershell
-   git clone <repository URL> ActiveDirectoryMCP
+   git clone https://gitlab.com/forestall/ActiveDirectoryMCP.git
    cd ActiveDirectoryMCP
    dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o C:\ActiveDirectoryMCP
    ```
@@ -375,7 +430,11 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
 - `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, staging copy and import, batch rollback; `-TargetDomain` adds a copy to another domain) and `Invoke-GpoSecurityTest.ps1` (the security settings, preference and advanced audit policy tools, with the machine it runs on as the Group Policy client: it moves that computer into a work OU, checks that harmless settings, two preference values, a local group member, a test account, a service startup type and one audit subcategory are applied, removes them again, and moves it back) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback) and `Invoke-AdcsTest.ps1` (CA and template reads, template copy, settings, Enroll right, publish, rollback chain; needs an enterprise CA) and `Invoke-CaTest.ps1` (the CA itself: requests with certreq, approve, deny, hold and release, revoke, CRL, settings, permissions, restart; changes the lab CA and restores it). Run them only in a lab.
 
-Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
+Design, decisions and the history of each phase: [PLAN.md](PLAN.md). Working notes for AI coding sessions on this repository: [CLAUDE.md](CLAUDE.md).
+
+## Contributing
+
+Issues and merge requests are welcome. Before you start on something larger, open an issue to discuss it. The project deliberately stays a thin MCP server: tools that read and change Active Directory, with rollback. Policy engines, risk ratings, reports or a web interface are out of scope (see the design notes in [PLAN.md](PLAN.md)). A change should come with unit tests (`dotnet test --solution ActiveDirectoryMCP.slnx`), keep tool names, descriptions and messages in English, and regenerate [docs/tools.md](docs/tools.md) when a tool changes. Never commit names, addresses or credentials of a real environment. Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -9,7 +9,7 @@ using ActiveDirectoryMCP.Server.Tools;
 
 namespace ActiveDirectoryMCP.Tests;
 
-/// <summary>Faz 10: GPO settings moved between GPOs with Import-GPO and Copy-GPO, and the backup folder catalog (PLAN §2 #29).</summary>
+/// <summary>Phase 10: GPO settings moved between GPOs with Import-GPO and Copy-GPO, and the backup folder catalog (PLAN §2 #29).</summary>
 public sealed class GpoTransferTests : IDisposable
 {
     private const string Key = "HKLM\\Software\\Policies\\Contoso";

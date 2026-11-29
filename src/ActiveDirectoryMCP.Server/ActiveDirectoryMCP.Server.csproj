@@ -29,7 +29,7 @@
   </ItemGroup>
 
   <!-- The SDK ships PowerShell's built-in module manifests under runtimes\win\lib\net10.0\Modules, but PowerShell looks
-       for them in $PSHOME\Modules (the application directory). Copy them there after build and publish (Faz 0 spike 2). -->
+       for them in $PSHOME\Modules (the application directory). Copy them there after build and publish (Phase 0 spike 2). -->
   <Target Name="CopyPowerShellModulesAfterBuild" AfterTargets="Build">
     <ItemGroup>
       <_PsModuleBuildFile Include="$(OutDir)runtimes\win\lib\net10.0\Modules\**\*" />

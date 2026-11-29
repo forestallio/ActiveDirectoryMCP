@@ -21,7 +21,7 @@ public sealed record CertificateAuthoritiesResult(
 
 public sealed record CertificateTemplateResult(AdRecord Template, AdRecord Attributes, string Server);
 
-/// <summary>AD CS objects in the configuration partition (adım A, PLAN §2 #26): enterprise CAs, NTAuth, certificate templates. Data only.</summary>
+/// <summary>AD CS objects in the configuration partition (step A, PLAN §2 #26): enterprise CAs, NTAuth, certificate templates. Data only.</summary>
 [McpServerToolType]
 public sealed class PkiTools
 {
