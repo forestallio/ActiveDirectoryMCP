@@ -500,6 +500,13 @@ public sealed partial class EditEngine
             case ChangeOperations.Restore:
                 var restored = (record.Details["restored"] as JsonArray)?.Count ?? 1;
                 return await DeleteAsync(t, guid, recursive: restored > 1, unprotectFirst: record.Details["protected"]?.GetValue<bool>() == true, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.DnsRecord:
+                return await RollbackDnsRecordsAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.DnsZoneCreate:
+            case ChangeOperations.DnsZoneRestore:
+                return await DeleteDnsZoneAsync(t, record.Details["server"]!.GetValue<string>(), record.Details["zone"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.DnsZoneDelete:
+                return await RestoreDnsZoneAsync(t, record, dryRun, ct).ConfigureAwait(false);
             default:
                 throw new ArgumentException($"Change {changeId} ({record.Operation}) cannot be rolled back.");
         }
@@ -588,6 +595,12 @@ public sealed partial class EditEngine
                 break;
             case ChangeOperations.AclChange:
                 problems.AddRange(await CheckAclAsync(record, ct).ConfigureAwait(false));
+                break;
+            case ChangeOperations.DnsRecord:
+            case ChangeOperations.DnsZoneCreate:
+            case ChangeOperations.DnsZoneDelete:
+            case ChangeOperations.DnsZoneRestore:
+                problems.AddRange(await CheckDnsAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.Delete:
                 var state = await DeletedStateAsync(server, guid, ct).ConfigureAwait(false);

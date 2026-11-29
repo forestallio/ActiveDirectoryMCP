@@ -5,6 +5,13 @@ public interface IAdCommandExecutor
 {
     /// <summary>Runs the command. Any PowerShell error is raised as <see cref="AdCommandException"/>.</summary>
     Task<IReadOnlyList<AdRecord>> InvokeAsync(AdCommand command, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Runs <paramref name="source"/>, keeps the output objects whose converted record matches <paramref name="select"/>, and runs
+    /// <paramref name="target"/> once for each of them with the object itself bound to <paramref name="objectParameter"/>. For cmdlets
+    /// that identify an item only by its object (Remove-DnsServerResourceRecord -InputObject). Returns how many objects were acted on.
+    /// </summary>
+    Task<int> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken);
 }
 
 public enum AdErrorKind

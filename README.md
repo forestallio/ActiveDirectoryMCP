@@ -2,9 +2,9 @@
 
 # ActiveDirectoryMCP
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects and Group Policy Objects.
+A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects, Group Policy Objects and AD-integrated DNS.
 
-> **Status:** early development (0.1.0). Read-only, edit, Group Policy and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
+> **Status:** early development (0.1.0). Read-only, edit, Group Policy, DNS and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
 
 ## Design in short
 
@@ -33,11 +33,11 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
 
 - Windows 11 Pro, Enterprise or Education, Windows 10 Enterprise/LTSC, or Windows Server 2016 or later; x64. Tested on Windows Server 2025.
 - Domain-joined, with RSAT:
-  - Windows Server: `Install-WindowsFeature RSAT-AD-PowerShell, GPMC`
-  - Windows 10/11: `Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0` and `Add-WindowsCapability -Online -Name Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0`
+  - Windows Server: `Install-WindowsFeature RSAT-AD-PowerShell, GPMC, RSAT-DNS-Server`
+  - Windows 10/11: `Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0`, `Add-WindowsCapability -Online -Name Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0` and `Add-WindowsCapability -Online -Name Rsat.Dns.Tools~~~~0.0.1.0`
 
-  The Group Policy module is needed only for the GPO tools (`ad_*gpo*`). `ad_get_laps_password` uses the LAPS module that is part of Windows (Windows 10/11, Windows Server 2019 or later with the April 2023 update).
-- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445), and `ad_set_object_acl` and `ad_get_object_acl` with `includeAudit` use LDAP directly (signed and sealed). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain.
+  The Group Policy module is needed only for the GPO tools (`ad_*gpo*`), the DnsServer module only for the DNS tools (`ad_*dns*`). `ad_get_laps_password` uses the LAPS module that is part of Windows (Windows 10/11, Windows Server 2019 or later with the April 2023 update).
+- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445), and `ad_set_object_acl` and `ad_get_object_acl` with `includeAudit` use LDAP directly (signed and sealed). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain. The DNS tools talk to the DNS server (by default the domain controller the server uses) over WinRM/CIM (5985).
 - No .NET installation: the build output is self-contained.
 
 **Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, linking a GPO needs write access to the OU, and reading or changing audit entries (SACL) needs the "Manage auditing and security log" right on the domain controllers. No credentials are stored.
@@ -181,6 +181,9 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_get_replication_status` | Inbound replication partners of every DC (last attempt, last success, result, consecutive failures) and recorded replication failures |
 | `ad_get_last_logon` | `lastLogon`, `badPwdCount` and `badPasswordTime` from every DC, the most recent logon, and `lastLogonTimestamp` |
 | `ad_get_laps_password` | Windows LAPS or legacy LAPS password of a computer (decrypted when the caller may), with expiration and history |
+| `ad_list_dns_zones` | Zones of a DNS server: type, AD integration, replication scope, dynamic updates, reverse lookup |
+| `ad_get_dns_records` | Records of a zone, or of one name and/or type, with data, TTL and the dynamic-registration timestamp |
+| `ad_find_dns_records` | Records in every zone whose name or data contains a text, for example the A and PTR records of an IP address |
 
 **Edit (`ReadWrite` mode only)**
 
@@ -203,11 +206,16 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_set_gpo_permission` | Permission of a user, group or computer on a GPO, including security filtering |
 | `ad_set_gpo_registry_value` | Set, disable or remove a registry-based policy setting |
 | `ad_backup_gpo`, `ad_restore_gpo` | Back up a GPO; restore a GPO's settings and permissions from a backup |
+| `ad_add_dns_record`, `ad_remove_dns_record` | Add an A, AAAA, CNAME, PTR, MX, SRV or TXT record; remove the records of a name that match the given data, or all of them |
+| `ad_set_dns_record` | Make one record the only record of its name and type: change an address, retarget a CNAME, change a TTL |
+| `ad_create_dns_zone`, `ad_delete_dns_zone` | Create an AD-integrated primary zone (forward, or reverse from a network ID); delete a zone with its records (restorable from the Recycle Bin) |
 | `ad_rollback_change` | Undo a recorded change |
 | `ad_rollback_changes` | Undo several changes, newest first: a list, everything since a time, or everything of a server session |
 | `ad_list_changes` | Recorded changes on this machine, newest first |
 
 Group Policy editing covers what the Microsoft GroupPolicy module can do. Security settings (user rights, restricted groups, security options), audit policy, scripts, Group Policy Preferences, software installation, WMI filters and site links are not supported.
+
+DNS editing covers records of the types above and AD-integrated primary zones. DNS server settings (forwarders, scavenging, conditional forwarders, zone transfers, DNSSEC) are not supported.
 
 **Resources:** `admcp://config/effective` (mode, identity, pinned domain controllers, limits, log folders) and, in `ReadWrite` mode, `admcp://changes/{changeId}` (one recorded change with typed before and after values).
 
@@ -220,6 +228,8 @@ Every edit tool takes `dryRun=true` to preview: it reads the current values and 
 Security descriptor changes (`ad_set_object_acl`) write only the parts that change (owner, DACL, SACL) and record them before and after; rolling back writes those parts back. They are written with System.DirectoryServices over LDAP, bound to the object by its GUID, because the ActiveDirectory module writes only the DACL.
 
 Group Policy changes follow the same model. A GPO setting, permission or restore is preceded by a `Backup-GPO`, whose ID is in the change record, so `ad_restore_gpo` can also bring back the whole GPO as it was. Rolling back a GPO deletion restores the GPO's directory object from the Recycle Bin, then its settings and permissions from the backup (same GUID), then its links. Name, status, links and inheritance blocking are attributes of the GPO or of the OU and are rolled back like attribute changes.
+
+DNS record changes record the records of the name and type before and after. Rolling one back undoes only what that change did: it removes the records it added and adds back, with their old TTL, the records it removed; records that someone else added to the same name stay. It stops when a record the change added is gone or one it removed is back. Rolling back a zone deletion restores the zone's directory object from the Recycle Bin under its original name, then its record objects, then has the DNS server load it again: the same zone with its records, timestamps and permissions. This works for AD-integrated primary zones with the Recycle Bin enabled.
 
 `ad_rollback_changes` undoes several changes in one call, newest first, for example `session=current` for everything done through the running server. Changes that were already rolled back, and change + rollback pairs, are skipped; it stops at the first failure. Run it with `dryRun=true` first.
 
@@ -243,6 +253,8 @@ Group Policy changes follow the same model. A GPO setting, permission or restore
 | Edit tools are missing | `Mode` is not `ReadWrite`. `admcp://config/effective` shows the mode in effect. |
 | "The ActiveDirectory PowerShell module could not be loaded" | Install RSAT: Active Directory module for Windows PowerShell (see [Requirements](#requirements)). |
 | "The GroupPolicy PowerShell module could not be loaded" | Install Group Policy Management Tools (GPMC). |
+| "The DnsServer PowerShell module could not be loaded" | Install RSAT: DNS Server Tools (see [Requirements](#requirements)). |
+| A DNS tool fails with a WinRM or CIM error | The DNS tools reach the DNS server over WinRM (TCP 5985). Check that WinRM is reachable on that domain controller, or pick another DNS server with `dnsServer`. |
 | "Unable to contact the server" | No domain controller with AD Web Services was reached: check DNS and TCP 9389, or set `Domains[].Server`. In a remote PowerShell session this is also the Kerberos double hop; run the client in an interactive logon. |
 | "Insufficient access rights" or "Access is denied" | The account lacks the Active Directory permission. Objects protected from accidental deletion need `removeProtection=true` to be deleted. |
 | A group with more than 5000 members fails in `ad_get_group_members` | Use `ad_search_objects` with the LDAP filter given in the error message. |
@@ -268,7 +280,7 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
 - `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
-- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client). Run them only in a lab.
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback). Run them only in a lab.
 
 Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 

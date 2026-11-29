@@ -20,6 +20,21 @@ internal sealed class FakeExecutor : IAdCommandExecutor
         Commands.Add(command);
         return Task.FromResult(Handler(command));
     }
+
+    /// <summary>Like the real executor: the selected source records are passed to the target as the object parameter.</summary>
+    public Task<int> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken)
+    {
+        Commands.Add(source);
+        var picked = Handler(source).Where(select).ToList();
+        foreach (var record in picked)
+        {
+            var command = target.Clone().With(objectParameter, record);
+            Commands.Add(command);
+            Handler(command);
+        }
+
+        return Task.FromResult(picked.Count);
+    }
 }
 
 internal sealed class FakeDomains : IDomainResolver

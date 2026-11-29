@@ -67,13 +67,54 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         }
     }
 
+    public async Task<int> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken)
+    {
+        foreach (var name in new[] { source.Name, target.Name })
+        {
+            if (!AdCmdlets.IsAllowed(name))
+            {
+                throw new AdCommandException(AdErrorKind.InvalidArgument, name, $"Cmdlet '{name}' is not on the allowlist.");
+            }
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var runspace = EnsureRunspace();
+            foreach (var module in new[] { AdCmdlets.RequiredModule(source.Name), AdCmdlets.RequiredModule(target.Name) }.OfType<string>().Distinct())
+            {
+                await EnsureModuleAsync(runspace, module, cancellationToken).ConfigureAwait(false);
+            }
+
+            var picked = (await RunRawAsync(runspace, source, cancellationToken).ConfigureAwait(false))
+                .Where(o => select(PsValueConverter.ToRecord(o, source.TrimLargeValues, source.PreserveTypes)))
+                .ToList();
+            foreach (var item in picked)
+            {
+                // The object comes from the source cmdlet's output; it is bound as a parameter value, never turned into script text.
+                await RunRawAsync(runspace, target.Clone().With(objectParameter, item), cancellationToken).ConfigureAwait(false);
+            }
+
+            return picked.Count;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public void Dispose()
     {
         _runspace?.Dispose();
         _gate.Dispose();
     }
 
-    private async Task<IReadOnlyList<AdRecord>> RunAsync(Runspace runspace, AdCommand command, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<AdRecord>> RunAsync(Runspace runspace, AdCommand command, CancellationToken cancellationToken) =>
+        (await RunRawAsync(runspace, command, cancellationToken).ConfigureAwait(false))
+            .Select(o => PsValueConverter.ToRecord(o, command.TrimLargeValues, command.PreserveTypes))
+            .ToList();
+
+    private async Task<IReadOnlyList<PSObject>> RunRawAsync(Runspace runspace, AdCommand command, CancellationToken cancellationToken)
     {
         using var ps = PS.Create();
         ps.Runspace = runspace;
@@ -116,17 +157,17 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         }
         catch (RuntimeException ex)
         {
-            throw Classify(command.Name, ex.ErrorRecord?.Exception ?? ex, ex.Message);
+            throw Classify(command.Name, ex.ErrorRecord?.Exception ?? ex, ex.Message, ex.ErrorRecord?.CategoryInfo.Category);
         }
 
         if (ps.Streams.Error.Count > 0)
         {
             var error = ps.Streams.Error[0];
-            throw Classify(command.Name, error.Exception, error.ToString());
+            throw Classify(command.Name, error.Exception, error.ToString(), error.CategoryInfo.Category);
         }
 
         _logger.LogDebug("{Command} returned {Count} objects in {Ms} ms", command, output.Count, started.ElapsedMilliseconds);
-        return output.Select(o => PsValueConverter.ToRecord(o, command.TrimLargeValues, command.PreserveTypes)).ToList();
+        return output.ToList();
     }
 
     private Runspace EnsureRunspace()
@@ -185,20 +226,50 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        await ps.InvokeAsync().ConfigureAwait(false);
+
+        // DnsServer is a CDXML module: importing it generates a script module, which PowerShell refuses to load into a NoLanguage session
+        // ("different language mode than the module manifest"). Only for this import of the Windows module the session runs in FullLanguage;
+        // no tool input is involved, and the generated functions are then called with AddCommand like any cmdlet (PLAN §2 #25).
+        var cdxml = string.Equals(module, "DnsServer", StringComparison.OrdinalIgnoreCase);
+        if (cdxml)
+        {
+            runspace.SessionStateProxy.LanguageMode = PSLanguageMode.FullLanguage;
+        }
+
+        try
+        {
+            await ps.InvokeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (cdxml)
+            {
+                runspace.SessionStateProxy.LanguageMode = PSLanguageMode.NoLanguage;
+            }
+        }
+
         if (ps.HadErrors)
         {
-            var hint = string.Equals(module, "LAPS", StringComparison.OrdinalIgnoreCase)
-                ? "The LAPS module is part of Windows (Windows 11, Windows 10 and Windows Server 2019 or later with the April 2023 update)."
-                : "Install RSAT: Group Policy Management Tools.";
+            var hint = module.ToUpperInvariant() switch
+            {
+                "LAPS" => "The LAPS module is part of Windows (Windows 11, Windows 10 and Windows Server 2019 or later with the April 2023 update).",
+                "DNSSERVER" => "Install RSAT: DNS Server Tools.",
+                _ => "Install RSAT: Group Policy Management Tools.",
+            };
             throw new AdCommandException(AdErrorKind.ModuleMissing, "Import-Module", $"The {module} PowerShell module could not be loaded ({ps.Streams.Error[0]}). {hint}");
         }
 
         _loadedModules.Add(module);
     }
 
-    internal static AdCommandException Classify(string command, Exception? exception, string message)
+    internal static AdCommandException Classify(string command, Exception? exception, string message, ErrorCategory? category = null)
     {
+        // DnsServer (CIM) cmdlets: a missing zone (WIN32 9601) or name (9714) is ObjectNotFound; their texts vary ("was not found", "Failed to get ...").
+        if (category == ErrorCategory.ObjectNotFound && command.Contains("DnsServer", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AdCommandException(AdErrorKind.NotFound, command, $"{command}: {(string.IsNullOrWhiteSpace(message) ? exception?.Message : message)}", exception);
+        }
+
         var inner = exception;
         while (inner is CmdletInvocationException or ActionPreferenceStopException && inner.InnerException is not null)
         {

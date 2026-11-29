@@ -72,6 +72,14 @@ public sealed class AdCommand
         return this;
     }
 
+    /// <summary>A copy with the same cmdlet, parameters and flags, to add further parameters to.</summary>
+    public AdCommand Clone()
+    {
+        var copy = new AdCommand(Name) { IsReadOnly = IsReadOnly, TrimLargeValues = TrimLargeValues, PreserveTypes = PreserveTypes };
+        copy._parameters.AddRange(_parameters);
+        return copy;
+    }
+
     public object? GetParameter(string name) =>
         _parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Value;
 

@@ -72,6 +72,8 @@ public static class PsValueConverter
                 return ts.ToString();
             case Enum e:
                 return e.ToString();
+            case System.Net.IPAddress ip:
+                return ip.ToString();
             case SecurityIdentifier sid:
                 return sid.Value;
             case NTAccount account:

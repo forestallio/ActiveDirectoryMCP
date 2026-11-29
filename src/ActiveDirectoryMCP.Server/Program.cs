@@ -75,6 +75,7 @@ var mcp = builder.Services
     .WithTools<SecurityTools>(toolJson)
     .WithTools<GpoTools>(toolJson)
     .WithTools<StatusTools>(toolJson)
+    .WithTools<DnsTools>(toolJson)
     .WithResources<ActiveDirectoryMCP.Server.Resources.ConfigResources>()
     .WithRequestFilters(filters => filters.AddListToolsFilter(next => async (context, cancellationToken) =>
     {
@@ -141,6 +142,7 @@ if (options.Mode == ServerMode.ReadWrite)
     mcp.WithTools<EditTools>(toolJson)
         .WithTools<GpoEditTools>(toolJson)
         .WithTools<SecurityEditTools>(toolJson)
+        .WithTools<DnsEditTools>(toolJson)
         .WithTools<ChangeTools>(toolJson)
         .WithResources<ChangeResources>();
 }

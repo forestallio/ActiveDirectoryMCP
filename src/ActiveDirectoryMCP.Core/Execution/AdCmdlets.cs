@@ -22,6 +22,12 @@ public static class AdCmdlets
     public const string GetADReplicationPartnerMetadata = "Get-ADReplicationPartnerMetadata";
     public const string GetADReplicationFailure = "Get-ADReplicationFailure";
     public const string GetLapsADPassword = "Get-LapsADPassword";
+    public const string GetDnsServerZone = "Get-DnsServerZone";
+    public const string GetDnsServerResourceRecord = "Get-DnsServerResourceRecord";
+    public const string AddDnsServerResourceRecord = "Add-DnsServerResourceRecord";
+    public const string RemoveDnsServerResourceRecord = "Remove-DnsServerResourceRecord";
+    public const string AddDnsServerPrimaryZone = "Add-DnsServerPrimaryZone";
+    public const string RemoveDnsServerZone = "Remove-DnsServerZone";
     public const string GetGPO = "Get-GPO";
     public const string GetGPOReport = "Get-GPOReport";
     public const string GetGPInheritance = "Get-GPInheritance";
@@ -81,11 +87,16 @@ public static class AdCmdlets
 
     private static readonly HashSet<string> LapsCmdlets = new(StringComparer.OrdinalIgnoreCase) { GetLapsADPassword };
 
-    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name) || LapsCmdlets.Contains(name);
+    private static readonly HashSet<string> DnsCmdlets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        GetDnsServerZone, GetDnsServerResourceRecord, AddDnsServerResourceRecord, RemoveDnsServerResourceRecord, AddDnsServerPrimaryZone, RemoveDnsServerZone,
+    };
+
+    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name) || LapsCmdlets.Contains(name) || DnsCmdlets.Contains(name);
 
     public static bool RequiresGroupPolicy(string name) => GroupPolicyCmdlets.Contains(name);
 
     /// <summary>Module that must be imported before the cmdlet runs (the ActiveDirectory module is always loaded).</summary>
     public static string? RequiredModule(string name) =>
-        GroupPolicyCmdlets.Contains(name) ? "GroupPolicy" : LapsCmdlets.Contains(name) ? "LAPS" : null;
+        GroupPolicyCmdlets.Contains(name) ? "GroupPolicy" : LapsCmdlets.Contains(name) ? "LAPS" : DnsCmdlets.Contains(name) ? "DnsServer" : null;
 }

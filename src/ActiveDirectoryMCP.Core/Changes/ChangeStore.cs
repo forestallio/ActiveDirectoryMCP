@@ -24,6 +24,10 @@ public static class ChangeOperations
     public const string GpoRegistry = "GpoRegistry";
     public const string GpoRestore = "GpoRestore";
     public const string AclChange = "AclChange";
+    public const string DnsRecord = "DnsRecord";
+    public const string DnsZoneCreate = "DnsZoneCreate";
+    public const string DnsZoneDelete = "DnsZoneDelete";
+    public const string DnsZoneRestore = "DnsZoneRestore";
 }
 
 /// <summary>One change made by the server: what was done to which object (by GUID), the typed values before and after, and how to undo it.</summary>
