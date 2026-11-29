@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Starts the server in ReadWrite mode over stdio (scripts/McpStdioClient.ps1). Creates a work OU below the seeded test OU, edits its
-    permissions and rolls the edits back, creates a computer, a contact, a subnet (198.18.x.0/24, configuration partition), a gMSA and a
+    permissions, owner and audit entries (SACL) and rolls the edits back, creates a computer, a contact, a subnet (198.18.x.0/24, configuration partition), a gMSA and a
     fine-grained password policy, reads replication status, per-DC last logon and LAPS data, then removes everything with one
     ad_rollback_changes call for the server session. LabDomain must be the forest root domain (for the subnet path).
 
@@ -20,6 +20,9 @@ param(
     [string]$Group = 'admcp-g-level1',
     [string]$LogonUser = 'Administrator',
     [string]$Computer = 'admcp-c01$',
+    # A computer that is a Windows LAPS client with encryption (optional). When it is this machine, the password is rotated
+    # with Reset-LapsPassword and the decrypted password is checked against the local account.
+    [string]$LapsComputer,
     [string]$WorkFolder = (Join-Path $env:TEMP 'admcp-admin-test'),
     [int]$TimeoutSeconds = 180
 )
@@ -85,7 +88,9 @@ try {
         $state.Ou = (Call 'ad_create_ou' @{ name = "admcp-e2e-adm-$stamp"; path = $state.TestOu; domain = $LabDomain }).target
         $acl = Acl
         $state.AceCount = @($acl.aces).Count
-        "$($state.Ou) aces=$($state.AceCount)"
+        $state.Owner = $acl.owner
+        $state.ExplicitAudit = @((Call 'ad_get_object_acl' @{ identity = $state.Ou; includeAudit = $true; domain = $LabDomain }).auditAces | Where-Object { -not $_.isInherited }).Count
+        "$($state.Ou) aces=$($state.AceCount) owner=$($state.Owner) explicitAudit=$($state.ExplicitAudit)"
     }
 
     Check 'ad_set_object_acl: dry run, add delegated rights' {
@@ -115,12 +120,37 @@ try {
         "aces after protection=$(@($acl.aces).Count)"
     }
 
-    Check 'ACL changes rolled back together return the original DACL' {
+    Check 'ad_set_object_acl: owner' {
+        $r = Call 'ad_set_object_acl' @{ identity = $state.Ou; owner = $Group; domain = $LabDomain }
+        Assert-True ($r.note -match 'Parts written: owner\.') "note: $($r.note)"
+        Assert-True ("$((Acl).owner)" -like "*\$Group") "owner: $((Acl).owner)"
+        $state.AclChanges += @($r.changeId)
+        "owner=$((Acl).owner)"
+    }
+
+    Check 'ad_set_object_acl: audit entries (SACL) added and removed' {
+        $audit = @{ trustee = 'Everyone'; rights = @('WriteProperty'); audit = 'Success'; objectType = 'description' }
+        $a = Call 'ad_set_object_acl' @{ identity = $state.Ou; addAudit = @($audit); domain = $LabDomain }
+        Assert-True ($a.note -match 'Parts written: SACL\.') "note: $($a.note)"
+        $sacl = Call 'ad_get_object_acl' @{ identity = $state.Ou; includeAudit = $true; domain = $LabDomain }
+        $mine = @($sacl.auditAces | Where-Object { -not $_.isInherited -and $_.trusteeSid -eq 'S-1-1-0' -and $_.objectTypeName -eq 'description' -and $_.audit -eq 'Success' })
+        Assert-True ($mine.Count -eq 1 -and $sacl.saclProtected -ne $null) "audit entries: $($sacl.auditAces | ConvertTo-Json -Compress)"
+        $b = Call 'ad_set_object_acl' @{ identity = $state.Ou; removeAuditTrustees = @('Everyone'); domain = $LabDomain }
+        $left = @((Call 'ad_get_object_acl' @{ identity = $state.Ou; includeAudit = $true; domain = $LabDomain }).auditAces | Where-Object { -not $_.isInherited })
+        Assert-True ($left.Count -eq $state.ExplicitAudit) "explicit audit entries left: $($left.Count)"
+        $state.AclChanges += @($a.changeId, $b.changeId)
+        "added and removed; inherited audit entries=$(@($sacl.auditAces | Where-Object { $_.isInherited }).Count)"
+    }
+
+    Check 'ACL, owner and SACL changes rolled back together restore the security descriptor' {
         $r = Call 'ad_rollback_changes' @{ changeIds = $state.AclChanges }
-        Assert-True (-not $r.stopped -and $r.rolledBack -eq 4) "rolledBack=$($r.rolledBack) stopped=$($r.stopped) $(($r.items | ForEach-Object { "$($_.status): $($_.note)" }) -join ' | ')"
+        Assert-True (-not $r.stopped -and $r.rolledBack -eq $state.AclChanges.Count) "rolledBack=$($r.rolledBack)/$($state.AclChanges.Count) stopped=$($r.stopped) $(($r.items | ForEach-Object { "$($_.status): $($_.note)" }) -join ' | ')"
         $acl = Acl
         Assert-True ($acl.daclProtected -ne $true -and @($acl.aces).Count -eq $state.AceCount -and (TrusteeAces $Helpdesk).Count -eq 0) "aces=$(@($acl.aces).Count) protected=$($acl.daclProtected)"
-        "aces=$(@($acl.aces).Count)"
+        Assert-True ($acl.owner -eq $state.Owner) "owner $($acl.owner), expected $($state.Owner)"
+        $explicitAudit = @((Call 'ad_get_object_acl' @{ identity = $state.Ou; includeAudit = $true; domain = $LabDomain }).auditAces | Where-Object { -not $_.isInherited }).Count
+        Assert-True ($explicitAudit -eq $state.ExplicitAudit) "explicit audit entries $explicitAudit, expected $($state.ExplicitAudit)"
+        "changes=$($state.AclChanges.Count) aces=$(@($acl.aces).Count) owner=$($acl.owner)"
     }
 
     Check 'ad_create_computer' {
@@ -184,6 +214,25 @@ try {
         Assert-True (-not $r.isError) "error: $text"
         $p = $r.structuredContent
         "passwords=$(@($p.passwords).Count) source=$((@($p.passwords) | Select-Object -First 1).source) note=$($p.note)"
+    }
+
+    if ($LapsComputer) {
+        Check 'ad_get_laps_password decrypts an encrypted Windows LAPS password (with history)' {
+            $local = $LapsComputer.TrimEnd('$') -eq $env:COMPUTERNAME
+            if ($local) { Reset-LapsPassword; Start-Sleep -Seconds 20 }
+            $r = Call 'ad_get_laps_password' @{ identity = $LapsComputer; includeHistory = $true; domain = $LabDomain }
+            $current = @($r.passwords)[0]
+            Assert-True ($current.decryptionStatus -eq 'Success' -and $current.source -eq 'EncryptedPassword' -and "$($current.password)".Length -gt 0) "current: source=$($current.source) decryption=$($current.decryptionStatus)"
+            $history = @($r.passwords).Count - 1
+            $works = 'not checked (remote computer)'
+            if ($local) {
+                Assert-True ($history -ge 1) "history entries $history after a reset"
+                Add-Type -AssemblyName System.DirectoryServices.AccountManagement
+                $works = (New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Machine')).ValidateCredentials($current.account, "$($current.password)")
+                Assert-True $works 'the decrypted password does not log on'
+            }
+            "account=$($current.account) decryptor=$($current.authorizedDecryptor) history=$history passwordWorks=$works"
+        }
     }
 
     Check 'ad_rollback_changes session=current removes everything' {

@@ -2,6 +2,9 @@ using ActiveDirectoryMCP.Core;
 using ActiveDirectoryMCP.Core.Directory;
 using ActiveDirectoryMCP.Core.Execution;
 using ActiveDirectoryMCP.Core.Paging;
+using ActiveDirectoryMCP.Core.Security;
+using ActiveDirectoryMCP.Server.Edit;
+using System.Security.AccessControl;
 using ActiveDirectoryMCP.Server.Tools;
 
 namespace ActiveDirectoryMCP.Tests;
@@ -56,5 +59,65 @@ internal static class TestContextFactory
         }
 
         return record;
+    }
+}
+
+/// <summary>Security descriptors by object GUID; reads and writes only the requested parts, like the LDAP SD flags control.</summary>
+internal sealed class FakeSecurityDescriptors : ISecurityDescriptorAccess
+{
+    private const ControlFlags DaclFlags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited;
+    private const ControlFlags SaclFlags = ControlFlags.SystemAclPresent | ControlFlags.SystemAclProtected | ControlFlags.SystemAclAutoInherited;
+
+    public Dictionary<Guid, byte[]> Store { get; } = [];
+
+    public List<SdParts> Writes { get; } = [];
+
+    public Task<byte[]> ReadAsync(string server, Guid objectGuid, SdParts parts, CancellationToken cancellationToken)
+    {
+        var raw = new RawSecurityDescriptor(Store[objectGuid], 0);
+        if (!parts.HasFlag(SdParts.Sacl))
+        {
+            raw.SystemAcl = null;
+            raw.SetFlags(raw.ControlFlags & ~SaclFlags);
+        }
+
+        return Task.FromResult(Bytes(raw));
+    }
+
+    public Task WriteAsync(string server, Guid objectGuid, byte[] securityDescriptor, SdParts parts, CancellationToken cancellationToken)
+    {
+        Writes.Add(parts);
+        var current = new RawSecurityDescriptor(Store[objectGuid], 0);
+        var incoming = new RawSecurityDescriptor(securityDescriptor, 0);
+        var flags = current.ControlFlags;
+        if (parts.HasFlag(SdParts.Owner))
+        {
+            current.Owner = incoming.Owner;
+        }
+
+        if (parts.HasFlag(SdParts.Dacl))
+        {
+            current.DiscretionaryAcl = incoming.DiscretionaryAcl;
+            flags = (flags & ~DaclFlags) | (incoming.ControlFlags & DaclFlags);
+        }
+
+        if (parts.HasFlag(SdParts.Sacl))
+        {
+            current.SystemAcl = incoming.SystemAcl;
+            flags = (flags & ~SaclFlags) | (incoming.ControlFlags & SaclFlags);
+        }
+
+        current.SetFlags(flags);
+        Store[objectGuid] = Bytes(current);
+        return Task.CompletedTask;
+    }
+
+    public string Sddl(Guid objectGuid) => new RawSecurityDescriptor(Store[objectGuid], 0).GetSddlForm(AccessControlSections.All);
+
+    private static byte[] Bytes(RawSecurityDescriptor raw)
+    {
+        var bytes = new byte[raw.BinaryLength];
+        raw.GetBinaryForm(bytes, 0);
+        return bytes;
     }
 }

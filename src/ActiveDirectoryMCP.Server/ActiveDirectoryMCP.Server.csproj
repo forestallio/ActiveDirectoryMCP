@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <!-- Referenced here as well so the SDK's built-in module manifests (content files) reach this project's output. -->
     <PackageReference Include="Microsoft.PowerShell.SDK" />
+    <PackageReference Include="System.DirectoryServices" />
   </ItemGroup>
 
   <ItemGroup>

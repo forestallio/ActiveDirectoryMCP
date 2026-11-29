@@ -120,7 +120,7 @@ public sealed class EditTests : IDisposable
         var options = new ActiveDirectoryMcpOptions();
         var context = new AdContext(executor, new FakeDomains(), new IdentityResolver(executor), new CursorStore(_time), options);
         _store = new ChangeStore(new ChangeLogOptions { Path = _folder });
-        _engine = new EditEngine(context, _store, _time);
+        _engine = new EditEngine(context, _store, _time, new FakeSecurityDescriptors());
     }
 
     public void Dispose()

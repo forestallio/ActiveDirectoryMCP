@@ -70,7 +70,7 @@ public sealed class GpoTests : IDisposable
         var executor = new FakeExecutor { Handler = _gp.Handle };
         var context = new AdContext(executor, new FakeDomains(), new IdentityResolver(executor), new CursorStore(_time), new ActiveDirectoryMcpOptions());
         _store = new ChangeStore(new ChangeLogOptions { Path = _folder });
-        _engine = new EditEngine(context, _store, _time);
+        _engine = new EditEngine(context, _store, _time, new FakeSecurityDescriptors());
     }
 
     public void Dispose()

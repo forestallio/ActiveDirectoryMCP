@@ -22,6 +22,20 @@ public sealed record AceView(
     string InheritanceFlags,
     string PropagationFlags);
 
+public sealed record AuditAceView(
+    string? Trustee,
+    string TrusteeSid,
+    string Audit,
+    IReadOnlyList<string> Rights,
+    int AccessMask,
+    string? ObjectType,
+    string? ObjectTypeName,
+    string? InheritedObjectType,
+    string? InheritedObjectTypeName,
+    bool IsInherited,
+    string InheritanceFlags,
+    string PropagationFlags);
+
 public sealed record AclResult(
     string DistinguishedName,
     string? OwnerSid,
@@ -31,6 +45,8 @@ public sealed record AclResult(
     bool DaclProtected,
     int AceCount,
     IReadOnlyList<AceView> Aces,
+    bool? SaclProtected,
+    IReadOnlyList<AuditAceView>? AuditAces,
     string Sddl,
     string Server);
 
@@ -41,31 +57,49 @@ public sealed class SecurityTools
     private static readonly ConcurrentDictionary<string, string?> SidNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly AdContext _ad;
     private readonly SchemaGuidMap _schema;
+    private readonly Edit.ISecurityDescriptorAccess _securityDescriptors;
 
-    public SecurityTools(AdContext ad, SchemaGuidMap schema)
+    public SecurityTools(AdContext ad, SchemaGuidMap schema, Edit.ISecurityDescriptorAccess securityDescriptors)
     {
         _ad = ad;
         _schema = schema;
+        _securityDescriptors = securityDescriptors;
     }
 
     [McpServerTool(Name = "ad_get_object_acl", Title = "Object security descriptor", ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("Returns the owner and the DACL of an object (nTSecurityDescriptor) as entries with trustee, allow/deny, rights, object type and inherited object type "
-        + "(schema GUIDs resolved to attribute, class or extended-right names) and inheritance, plus the SDDL. Entries are listed as stored, without judgement.")]
+        + "(schema GUIDs resolved to attribute, class or extended-right names) and inheritance, plus the SDDL. With includeAudit, also the SACL (audit entries: success "
+        + "and/or failure); reading it needs the 'Manage auditing and security log' privilege on the domain controller. Entries are listed as stored, without judgement.")]
     public Task<AclResult> GetObjectAcl(
         [Description("Any object: sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. Use the domain's distinguished name for the domain root.")] string identity,
         [Description("Include inherited entries.")] bool includeInherited = true,
         [Description("Resolve SIDs to account names and schema GUIDs to names. Slower on first use.")] bool resolveNames = true,
+        [Description("Also return the audit entries (SACL).")] bool includeAudit = false,
         [Description(DomainText)] string? domain = null,
         CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
     {
         var target = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
         var resolved = await _ad.Identities.ResolveAsync(identity, ObjectKind.Any, target, cancellationToken).ConfigureAwait(false);
-        var row = (await _ad.RunAsync(
-            AdCommand.Create(AdCmdlets.GetADObject).With("Identity", resolved.ObjectGuid.ToString()).With("Properties", new[] { "nTSecurityDescriptor" }).With("Server", target.Server),
-            cancellationToken).ConfigureAwait(false)).Single();
-        var sddl = row.GetString("nTSecurityDescriptor") ?? throw new AdCommandException(AdErrorKind.AccessDenied, AdCmdlets.GetADObject, "The security descriptor could not be read.");
+        string sddl;
+        if (includeAudit)
+        {
+            var bytes = await _securityDescriptors.ReadAsync(target.Server, resolved.ObjectGuid,
+                SdParts.Owner | SdParts.Group | SdParts.Dacl | SdParts.Sacl, cancellationToken).ConfigureAwait(false);
+            sddl = new System.Security.AccessControl.RawSecurityDescriptor(bytes, 0).GetSddlForm(System.Security.AccessControl.AccessControlSections.All);
+        }
+        else
+        {
+            var row = (await _ad.RunAsync(
+                AdCommand.Create(AdCmdlets.GetADObject).With("Identity", resolved.ObjectGuid.ToString()).With("Properties", new[] { "nTSecurityDescriptor" }).With("Server", target.Server),
+                cancellationToken).ConfigureAwait(false)).Single();
+            sddl = row.GetString("nTSecurityDescriptor") ?? throw new AdCommandException(AdErrorKind.AccessDenied, AdCmdlets.GetADObject, "The security descriptor could not be read.");
+        }
+
         var parsed = AclParser.Parse(sddl);
-        var guids = parsed.Aces.SelectMany(a => new[] { a.ObjectType, a.InheritedObjectType }).OfType<Guid>().ToList();
+        var audit = includeAudit ? AclParser.ParseAudit(sddl) : ((bool, IReadOnlyList<RawAuditAce>)?)null;
+        var guids = parsed.Aces.SelectMany(a => new[] { a.ObjectType, a.InheritedObjectType })
+            .Concat(audit?.Item2.SelectMany(a => new[] { a.ObjectType, a.InheritedObjectType }) ?? [])
+            .OfType<Guid>().ToList();
         var names = resolveNames && guids.Count > 0 ? await _schema.ResolveAsync(target, guids, cancellationToken).ConfigureAwait(false) : new Dictionary<Guid, string>();
         var aces = parsed.Aces
             .Where(a => includeInherited || !a.IsInherited)
@@ -92,6 +126,23 @@ public sealed class SecurityTools
             parsed.DaclProtected,
             aces.Count,
             aces,
+            audit?.Item1,
+            audit?.Item2
+                .Where(a => includeInherited || !a.IsInherited)
+                .Select(a => new AuditAceView(
+                    resolveNames ? Translate(a.TrusteeSid) : null,
+                    a.TrusteeSid,
+                    a.Audit,
+                    a.Rights,
+                    a.AccessMask,
+                    a.ObjectType?.ToString(),
+                    a.ObjectType is { } ao ? names.GetValueOrDefault(ao) : null,
+                    a.InheritedObjectType?.ToString(),
+                    a.InheritedObjectType is { } ai ? names.GetValueOrDefault(ai) : null,
+                    a.IsInherited,
+                    a.InheritanceFlags,
+                    a.PropagationFlags))
+                .ToList(),
             sddl,
             target.Server);
     });

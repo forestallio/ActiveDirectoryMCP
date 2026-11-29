@@ -20,6 +20,7 @@ public sealed class AclTests : IDisposable
     private static readonly Guid ResetPassword = Guid.Parse("00299570-246d-11d0-a768-00aa006e0529");
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "admcp-acl-tests-" + Guid.NewGuid().ToString("N"));
     private readonly FakeDirectory _directory = new();
+    private readonly FakeSecurityDescriptors _sd = new();
     private readonly EditEngine _engine;
     private readonly ChangeStore _store;
 
@@ -29,7 +30,7 @@ public sealed class AclTests : IDisposable
         var executor = new FakeExecutor { Handler = _directory.Handle };
         var context = new AdContext(executor, new FakeDomains(), new IdentityResolver(executor), new CursorStore(time), new ActiveDirectoryMcpOptions());
         _store = new ChangeStore(new ChangeLogOptions { Path = _folder });
-        _engine = new EditEngine(context, _store, time);
+        _engine = new EditEngine(context, _store, time, _sd);
     }
 
     public void Dispose()
@@ -51,6 +52,20 @@ public sealed class AclTests : IDisposable
     }
 
     private static byte[] BaseSd() => Sd($"O:{Admins}G:{Admins}D:(A;;GA;;;{Admins})(A;;RP;;;{AuthenticatedUsers})");
+
+    private static AclEdit Edit(
+        AceChange[]? add = null, AceChange[]? remove = null, (SecurityIdentifier, string)? owner = null, AuditChange[]? addAudit = null, AuditChange[]? removeAudit = null) =>
+        new(add ?? [], remove ?? [], [], null, false, owner, addAudit ?? [], removeAudit ?? [], []);
+
+    private static AuditChange WriteAudit() =>
+        new(new SecurityIdentifier("S-1-1-0"), "Everyone", AuditFlags.Success, (int)DsRights.WriteProperty, AceInheritance.None, null, null, null, null);
+
+    private Guid Ou(byte[] securityDescriptor)
+    {
+        var guid = _directory.Add("OU=Staff,DC=corp,DC=example");
+        _sd.Store[guid] = securityDescriptor;
+        return guid;
+    }
 
     private static AceChange ResetPasswordForHelpdesk() =>
         new(new SecurityIdentifier(Helpdesk), "helpdesk", AccessControlType.Allow, (int)DsRights.ExtendedRight, AceInheritance.Descendents, ResetPassword, "Reset Password", UserClass, "user");
@@ -112,28 +127,29 @@ public sealed class AclTests : IDisposable
     [Fact]
     public async Task Acl_change_is_recorded_and_rolled_back()
     {
-        var guid = _directory.Add("OU=Staff,DC=corp,DC=example", ("nTSecurityDescriptor", BaseSd()));
-        var before = AclEditor.DaclSddl(AclEditor.Load(BaseSd()));
+        var guid = Ou(BaseSd());
+        var before = _sd.Sddl(guid);
 
-        var dry = await _engine.SetAclAsync(Target, guid, [ResetPasswordForHelpdesk()], [], [], null, false, dryRun: true, CancellationToken.None);
+        var dry = await _engine.SetAclAsync(Target, guid, Edit(add: [ResetPasswordForHelpdesk()]), true, CancellationToken.None);
         Assert.Null(dry.ChangeId);
-        Assert.Empty(_directory.Writes);
+        Assert.Empty(_sd.Writes);
 
-        var change = await _engine.SetAclAsync(Target, guid, [ResetPasswordForHelpdesk()], [], [], null, false, dryRun: false, CancellationToken.None);
-        var written = AclEditor.DaclSddl(AclEditor.Load((byte[])_directory.Objects[guid]["nTSecurityDescriptor"]!));
-        Assert.Contains(Helpdesk, written);
+        var change = await _engine.SetAclAsync(Target, guid, Edit(add: [ResetPasswordForHelpdesk()]), false, CancellationToken.None);
+        Assert.Contains(Helpdesk, _sd.Sddl(guid));
         Assert.Contains("added Allow helpdesk: ExtendedRight on Reset Password", change.Note);
+        Assert.Equal([SdParts.Dacl], _sd.Writes);
 
         await _engine.RollbackAsync(change.ChangeId!, dryRun: false, force: false, CancellationToken.None);
-        Assert.Equal(before, AclEditor.DaclSddl(AclEditor.Load((byte[])_directory.Objects[guid]["nTSecurityDescriptor"]!)));
+        Assert.Equal(before, _sd.Sddl(guid));
+        Assert.Equal(SdParts.Dacl, _sd.Writes[^1]);
     }
 
     [Fact]
     public async Task Acl_rollback_refuses_after_an_outside_change()
     {
-        var guid = _directory.Add("OU=Staff,DC=corp,DC=example", ("nTSecurityDescriptor", BaseSd()));
-        var change = await _engine.SetAclAsync(Target, guid, [ResetPasswordForHelpdesk()], [], [], null, false, dryRun: false, CancellationToken.None);
-        _directory.Objects[guid]["nTSecurityDescriptor"] = Sd($"O:{Admins}G:{Admins}D:(A;;GA;;;{Admins})");
+        var guid = Ou(BaseSd());
+        var change = await _engine.SetAclAsync(Target, guid, Edit(add: [ResetPasswordForHelpdesk()]), false, CancellationToken.None);
+        _sd.Store[guid] = Sd($"O:{Admins}G:{Admins}D:(A;;GA;;;{Admins})");
 
         var error = await Assert.ThrowsAsync<ArgumentException>(() => _engine.RollbackAsync(change.ChangeId!, false, false, CancellationToken.None));
         Assert.Contains("DACL changed", error.Message);
@@ -142,11 +158,57 @@ public sealed class AclTests : IDisposable
     [Fact]
     public async Task Removing_an_entry_that_does_not_exist_fails_without_writing()
     {
-        var guid = _directory.Add("OU=Staff,DC=corp,DC=example", ("nTSecurityDescriptor", BaseSd()));
-        await Assert.ThrowsAsync<ArgumentException>(() => _engine.SetAclAsync(Target, guid, [], [ResetPasswordForHelpdesk()], [], null, false, dryRun: false, CancellationToken.None));
-        Assert.Empty(_directory.Writes);
+        var guid = Ou(BaseSd());
+        await Assert.ThrowsAsync<ArgumentException>(() => _engine.SetAclAsync(Target, guid, Edit(remove: [ResetPasswordForHelpdesk()]), false, CancellationToken.None));
+        Assert.Empty(_sd.Writes);
     }
 
+    [Fact]
+    public async Task Owner_change_writes_only_the_owner_and_rolls_back()
+    {
+        var guid = Ou(BaseSd());
+        var change = await _engine.SetAclAsync(Target, guid, Edit(owner: (new SecurityIdentifier(Helpdesk), "helpdesk")), false, CancellationToken.None);
+
+        Assert.Equal([SdParts.Owner], _sd.Writes);
+        Assert.Equal(Helpdesk, new RawSecurityDescriptor(_sd.Store[guid], 0).Owner?.Value);
+        Assert.Contains("owner set to helpdesk", change.Note);
+
+        await _engine.RollbackAsync(change.ChangeId!, dryRun: false, force: false, CancellationToken.None);
+        Assert.Equal(Admins, new RawSecurityDescriptor(_sd.Store[guid], 0).Owner?.Value);
+        Assert.Equal(SdParts.Owner, _sd.Writes[^1]);
+    }
+
+    [Fact]
+    public async Task Audit_entries_are_added_removed_and_rolled_back_in_the_sacl_only()
+    {
+        var guid = Ou(Sd($"O:{Admins}G:{Admins}D:(A;;GA;;;{Admins})S:(AU;FA;GA;;;S-1-1-0)"));
+        var dacl = AclEditor.DaclSddl(AclEditor.Load(_sd.Store[guid]));
+
+        var added = await _engine.SetAclAsync(Target, guid, Edit(addAudit: [WriteAudit()]), false, CancellationToken.None);
+        Assert.Equal([SdParts.Sacl], _sd.Writes);
+        Assert.Contains("(AU;SA;WP;;;WD)", _sd.Sddl(guid));
+        Assert.Equal(dacl, AclEditor.DaclSddl(AclEditor.Load(_sd.Store[guid])));
+
+        var removed = await _engine.SetAclAsync(Target, guid, Edit(removeAudit: [WriteAudit()]), false, CancellationToken.None);
+        Assert.DoesNotContain("(AU;SA;WP;;;WD)", _sd.Sddl(guid));
+        await Assert.ThrowsAsync<ArgumentException>(() => _engine.SetAclAsync(Target, guid, Edit(removeAudit: [WriteAudit()]), false, CancellationToken.None));
+
+        await _engine.RollbackAsync(removed.ChangeId!, dryRun: false, force: false, CancellationToken.None);
+        Assert.Contains("(AU;SA;WP;;;WD)", _sd.Sddl(guid));
+        Assert.Equal(SdParts.Sacl, _sd.Writes[^1]);
+        Assert.Contains("(AU;FA;GA;;;WD)", _sd.Sddl(guid));
+    }
+
+    [Fact]
+    public void Sacl_entries_parse_with_their_audit_kind()
+    {
+        var (isProtected, aces) = AclParser.ParseAudit($"O:{Admins}G:{Admins}D:(A;;GA;;;{Admins})S:P(AU;SAFA;WP;;;S-1-1-0)(OU;CIIDSA;CR;{ResetPassword};{UserClass};S-1-1-0)");
+
+        Assert.True(isProtected);
+        Assert.Equal(["SuccessAndFailure", "Success"], aces.Select(a => a.Audit));
+        Assert.Equal(ResetPassword, aces[1].ObjectType);
+        Assert.True(aces[1].IsInherited);
+    }
     [Fact]
     public async Task Schema_names_resolve_to_guids()
     {

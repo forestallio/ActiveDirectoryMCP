@@ -9,6 +9,8 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <PackageVersion Include="Microsoft.PowerShell.SDK" Version="7.6.10" />
+    <!-- Same version the PowerShell SDK brings; used directly to write owner, DACL and SACL (PLAN §2 #4). -->
+    <PackageVersion Include="System.DirectoryServices" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup Label="Tests">
     <!-- xunit.v3 runs on Microsoft.Testing.Platform (global.json "test.runner"); no VSTest packages needed. -->

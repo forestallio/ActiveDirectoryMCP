@@ -42,6 +42,18 @@ public sealed record RawAce(
 
 public sealed record ParsedSecurityDescriptor(string? OwnerSid, string? GroupSid, bool DaclProtected, IReadOnlyList<RawAce> Aces);
 
+/// <summary>One SACL entry: whose access is audited, for which rights, on success and/or failure.</summary>
+public sealed record RawAuditAce(
+    string TrusteeSid,
+    string Audit,
+    int AccessMask,
+    IReadOnlyList<string> Rights,
+    Guid? ObjectType,
+    Guid? InheritedObjectType,
+    bool IsInherited,
+    string InheritanceFlags,
+    string PropagationFlags);
+
 /// <summary>Parses an SDDL string into DACL entries without interpreting them.</summary>
 public static class AclParser
 {
@@ -99,6 +111,41 @@ public static class AclParser
             sd.Group?.Value,
             sd.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected),
             aces);
+    }
+
+    /// <summary>Parses the SACL of an SDDL string: audit entries and whether the SACL is protected from inheritance.</summary>
+    public static (bool SaclProtected, IReadOnlyList<RawAuditAce> Aces) ParseAudit(string sddl)
+    {
+        var sd = new RawSecurityDescriptor(sddl);
+        var aces = new List<RawAuditAce>();
+        foreach (GenericAce ace in (IEnumerable<GenericAce>?)sd.SystemAcl?.Cast<GenericAce>() ?? [])
+        {
+            if (ace is not KnownAce known)
+            {
+                continue;
+            }
+
+            var flags = ace.AuditFlags switch
+            {
+                AuditFlags.Success | AuditFlags.Failure => "SuccessAndFailure",
+                AuditFlags.Success => "Success",
+                AuditFlags.Failure => "Failure",
+                _ => "None",
+            };
+            var oa = ace as ObjectAce;
+            aces.Add(new RawAuditAce(
+                known.SecurityIdentifier.Value,
+                flags,
+                known.AccessMask,
+                RightNames(known.AccessMask),
+                oa is not null && oa.ObjectAceFlags.HasFlag(ObjectAceFlags.ObjectAceTypePresent) ? oa.ObjectAceType : null,
+                oa is not null && oa.ObjectAceFlags.HasFlag(ObjectAceFlags.InheritedObjectAceTypePresent) ? oa.InheritedObjectAceType : null,
+                ace.IsInherited,
+                ace.InheritanceFlags.ToString(),
+                ace.PropagationFlags.ToString()));
+        }
+
+        return (sd.ControlFlags.HasFlag(ControlFlags.SystemAclProtected), aces);
     }
 
     /// <summary>Names of the rights in an access mask; <c>GenericAll</c> when all of its bits are set.</summary>

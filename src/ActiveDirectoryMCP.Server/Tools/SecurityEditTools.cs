@@ -30,6 +30,23 @@ public enum AclInheritanceChange
     DisableRemoveInherited,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<AuditKind>))]
+public enum AuditKind
+{
+    Success,
+    Failure,
+    SuccessAndFailure,
+}
+
+/// <summary>One audit entry (SACL) in a tool call.</summary>
+public sealed record AuditSpec(
+    [property: Description("User, group or computer whose access is audited (as for permission entries), for example 'Everyone'.")] string Trustee,
+    [property: Description("Audited rights, as for permission entries, for example WriteProperty or ExtendedRight.")] string[] Rights,
+    [property: Description("Audit successful attempts, failed attempts, or both (default Success).")] AuditKind Audit = AuditKind.Success,
+    [property: Description("Limits the audit to one attribute, class, property set or extended right: its name or GUID.")] string? ObjectType = null,
+    [property: Description("Objects the entry applies to, as for permission entries (default None).")] AceInheritance Inheritance = AceInheritance.None,
+    [property: Description("Applies the inherited entry only to objects of this class: its name or GUID.")] string? InheritedObjectType = null);
+
 /// <summary>One access control entry in a tool call.</summary>
 public sealed record AceSpec(
     [property: Description("User, group or computer (sAMAccountName, DN, UPN, DOMAIN\\name), a SID, or a well-known name such as 'Authenticated Users', 'Everyone' or 'SELF'.")] string Trustee,
@@ -74,24 +91,31 @@ public sealed class SecurityEditTools
         _schema = schema;
     }
 
-    [McpServerTool(Name = "ad_set_object_acl", Title = "Change an object's permissions", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Changes the DACL (permissions) of an object: adds entries, removes entries that match exactly, removes every explicit entry of some trustees, or disables / "
-        + "enables inheritance. Entries are kept in canonical order. Removals run first, then additions, then the inheritance change. The owner and the audit entries (SACL) "
-        + "are not changed. See the current entries with ad_get_object_acl. The change is recorded with the DACL before and after (changeId in the result) and can be undone "
-        + "with ad_rollback_change, which writes the previous DACL back.")]
+    [McpServerTool(Name = "ad_set_object_acl", Title = "Change an object's permissions, owner or auditing", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Changes the security descriptor of an object. Permissions (DACL): add entries, remove entries that match exactly, remove every explicit entry of some "
+        + "trustees, disable or enable inheritance. Owner: set a new owner. Auditing (SACL): add audit entries, remove entries that match exactly, remove every explicit "
+        + "audit entry of some trustees; reading and writing the SACL needs the 'Manage auditing and security log' privilege on the domain controller. Entries are kept in "
+        + "canonical order. Removals run first, then additions, then the inheritance and owner changes; only the parts that change are written. See the current entries "
+        + "with ad_get_object_acl (includeAudit=true for the SACL). The change is recorded with the parts before and after (changeId in the result) and can be undone "
+        + "with ad_rollback_change, which writes those parts back.")]
     public Task<EditResult> SetObjectAcl(
         [Description("sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID of the object whose permissions change.")] string identity,
         [Description("Entries to add.")] AceSpec[]? add = null,
         [Description("Entries to remove; each must match an explicit entry exactly (trustee, access, rights, object type, inheritance, inherited object type).")] AceSpec[]? remove = null,
         [Description("Trustees whose explicit entries are all removed.")] string[]? removeTrustees = null,
         [Description("Enable, DisableKeepCopies or DisableRemoveInherited.")] AclInheritanceChange? inheritance = null,
+        [Description("New owner: user, group, SID or well-known name, as for trustees.")] string? owner = null,
+        [Description("Audit entries (SACL) to add.")] AuditSpec[]? addAudit = null,
+        [Description("Audit entries to remove; each must match an explicit entry exactly.")] AuditSpec[]? removeAudit = null,
+        [Description("Trustees whose explicit audit entries are all removed.")] string[]? removeAuditTrustees = null,
         [Description("DNS name of the domain. Default: the configured default domain or the computer's domain.")] string? domain = null,
         [Description("true: only validate and show the current and intended state; nothing is written and nothing is recorded.")] bool dryRun = false,
         CancellationToken cancellationToken = default) => ToolRunner.RunAsync(async () =>
     {
-        if ((add?.Length ?? 0) + (remove?.Length ?? 0) + (removeTrustees?.Length ?? 0) == 0 && inheritance is null)
+        if ((add?.Length ?? 0) + (remove?.Length ?? 0) + (removeTrustees?.Length ?? 0) + (addAudit?.Length ?? 0) + (removeAudit?.Length ?? 0) + (removeAuditTrustees?.Length ?? 0) == 0
+            && inheritance is null && string.IsNullOrWhiteSpace(owner))
         {
-            throw new ArgumentException("Nothing to change: give add, remove, removeTrustees or inheritance.");
+            throw new ArgumentException("Nothing to change: give add, remove, removeTrustees, inheritance, owner, addAudit, removeAudit or removeAuditTrustees.");
         }
 
         var target = await _ad.Domains.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
@@ -114,10 +138,41 @@ public sealed class SecurityEditTools
             purge.Add(await TrusteeAsync(target, trustee, cancellationToken).ConfigureAwait(false));
         }
 
+        var auditsToAdd = new List<AuditChange>();
+        foreach (var spec in addAudit ?? [])
+        {
+            auditsToAdd.Add(await AuditAsync(target, spec, cancellationToken).ConfigureAwait(false));
+        }
+
+        var auditsToRemove = new List<AuditChange>();
+        foreach (var spec in removeAudit ?? [])
+        {
+            auditsToRemove.Add(await AuditAsync(target, spec, cancellationToken).ConfigureAwait(false));
+        }
+
+        var auditPurge = new List<(SecurityIdentifier, string)>();
+        foreach (var trustee in removeAuditTrustees ?? [])
+        {
+            auditPurge.Add(await TrusteeAsync(target, trustee, cancellationToken).ConfigureAwait(false));
+        }
+
+        (SecurityIdentifier, string)? newOwner = string.IsNullOrWhiteSpace(owner) ? null : await TrusteeAsync(target, owner, cancellationToken).ConfigureAwait(false);
         bool? protect = inheritance switch { null => null, AclInheritanceChange.Enable => false, _ => true };
-        return await _engine.SetAclAsync(new EditTarget(target, target.Server, "ad_set_object_acl"), resolved.ObjectGuid, toAdd, toRemove, purge, protect,
-            inheritance == AclInheritanceChange.DisableKeepCopies, dryRun, cancellationToken).ConfigureAwait(false);
+        var edit = new AclEdit(toAdd, toRemove, purge, protect, inheritance == AclInheritanceChange.DisableKeepCopies, newOwner, auditsToAdd, auditsToRemove, auditPurge);
+        return await _engine.SetAclAsync(new EditTarget(target, target.Server, "ad_set_object_acl"), resolved.ObjectGuid, edit, dryRun, cancellationToken).ConfigureAwait(false);
     });
+
+    private async Task<AuditChange> AuditAsync(DomainTarget target, AuditSpec spec, CancellationToken cancellationToken)
+    {
+        var ace = await AceAsync(target, new AceSpec(spec.Trustee, spec.Rights, AceAccess.Allow, spec.ObjectType, spec.Inheritance, spec.InheritedObjectType), cancellationToken).ConfigureAwait(false);
+        var flags = spec.Audit switch
+        {
+            AuditKind.Failure => AuditFlags.Failure,
+            AuditKind.SuccessAndFailure => AuditFlags.Success | AuditFlags.Failure,
+            _ => AuditFlags.Success,
+        };
+        return new AuditChange(ace.Sid, ace.Trustee, flags, ace.Mask, ace.Inheritance, ace.ObjectType, ace.ObjectTypeName, ace.InheritedObjectType, ace.InheritedObjectTypeName);
+    }
 
     private async Task<AceChange> AceAsync(DomainTarget target, AceSpec spec, CancellationToken cancellationToken)
     {

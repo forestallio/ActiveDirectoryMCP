@@ -181,16 +181,17 @@ Result fields: `nodes`, `truncated`, `note`, `server`.
 
 **Object security descriptor** (read-only, idempotent)
 
-Returns the owner and the DACL of an object (nTSecurityDescriptor) as entries with trustee, allow/deny, rights, object type and inherited object type (schema GUIDs resolved to attribute, class or extended-right names) and inheritance, plus the SDDL. Entries are listed as stored, without judgement.
+Returns the owner and the DACL of an object (nTSecurityDescriptor) as entries with trustee, allow/deny, rights, object type and inherited object type (schema GUIDs resolved to attribute, class or extended-right names) and inheritance, plus the SDDL. With includeAudit, also the SACL (audit entries: success and/or failure); reading it needs the 'Manage auditing and security log' privilege on the domain controller. Entries are listed as stored, without judgement.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `identity` | string | yes |  | Any object: sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. Use the domain's distinguished name for the domain root. |
 | `includeInherited` | boolean |  | `true` | Include inherited entries. |
 | `resolveNames` | boolean |  | `true` | Resolve SIDs to account names and schema GUIDs to names. Slower on first use. |
+| `includeAudit` | boolean |  | `false` | Also return the audit entries (SACL). |
 | `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
 
-Result fields: `distinguishedName`, `ownerSid`, `owner`, `groupSid`, `group`, `daclProtected`, `aceCount`, `aces`, `sddl`, `server`.
+Result fields: `distinguishedName`, `ownerSid`, `owner`, `groupSid`, `group`, `daclProtected`, `aceCount`, `aces`, `saclProtected`, `auditAces`, `sddl`, `server`.
 
 ### `ad_get_attribute_history`
 
@@ -749,9 +750,9 @@ Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `befor
 
 ### `ad_set_object_acl`
 
-**Change an object's permissions** (writes, destructive)
+**Change an object's permissions, owner or auditing** (writes, destructive)
 
-Changes the DACL (permissions) of an object: adds entries, removes entries that match exactly, removes every explicit entry of some trustees, or disables / enables inheritance. Entries are kept in canonical order. Removals run first, then additions, then the inheritance change. The owner and the audit entries (SACL) are not changed. See the current entries with ad_get_object_acl. The change is recorded with the DACL before and after (changeId in the result) and can be undone with ad_rollback_change, which writes the previous DACL back.
+Changes the security descriptor of an object. Permissions (DACL): add entries, remove entries that match exactly, remove every explicit entry of some trustees, disable or enable inheritance. Owner: set a new owner. Auditing (SACL): add audit entries, remove entries that match exactly, remove every explicit audit entry of some trustees; reading and writing the SACL needs the 'Manage auditing and security log' privilege on the domain controller. Entries are kept in canonical order. Removals run first, then additions, then the inheritance and owner changes; only the parts that change are written. See the current entries with ad_get_object_acl (includeAudit=true for the SACL). The change is recorded with the parts before and after (changeId in the result) and can be undone with ad_rollback_change, which writes those parts back.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -760,6 +761,10 @@ Changes the DACL (permissions) of an object: adds entries, removes entries that 
 | `remove` | object[] |  |  | Entries to remove; each must match an explicit entry exactly (trustee, access, rights, object type, inheritance, inherited object type). |
 | `removeTrustees` | string[] |  |  | Trustees whose explicit entries are all removed. |
 | `inheritance` | `Enable` \| `DisableKeepCopies` \| `DisableRemoveInherited` |  |  | Enable, DisableKeepCopies or DisableRemoveInherited. |
+| `owner` | string |  |  | New owner: user, group, SID or well-known name, as for trustees. |
+| `addAudit` | object[] |  |  | Audit entries (SACL) to add. |
+| `removeAudit` | object[] |  |  | Audit entries to remove; each must match an explicit entry exactly. |
+| `removeAuditTrustees` | string[] |  |  | Trustees whose explicit audit entries are all removed. |
 | `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
@@ -773,6 +778,17 @@ Fields of each `add` / `remove` entry:
 | `objectType` | string |  |  | Limits the rights to one attribute, class (for CreateChild/DeleteChild), property set, extended right (for example 'Reset Password' or 'User-Force-Change-Password') or validated write: its name or GUID. |
 | `inheritance` | `None` \| `All` \| `Descendents` \| `Children` \| `SelfAndChildren` |  | `None` | Objects the entry applies to: None (this object, default), All (this object and all below), Descendents (all below only), Children, SelfAndChildren. |
 | `inheritedObjectType` | string |  |  | Applies the inherited entry only to objects of this class, for example 'user' or 'computer': its name or GUID. |
+
+Fields of each `addAudit` / `removeAudit` entry:
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `trustee` | string | yes |  | User, group or computer whose access is audited (as for permission entries), for example 'Everyone'. |
+| `rights` | string[] | yes |  | Audited rights, as for permission entries, for example WriteProperty or ExtendedRight. |
+| `audit` | `Success` \| `Failure` \| `SuccessAndFailure` |  | `Success` | Audit successful attempts, failed attempts, or both (default Success). |
+| `objectType` | string |  |  | Limits the audit to one attribute, class, property set or extended right: its name or GUID. |
+| `inheritance` | `None` \| `All` \| `Descendents` \| `Children` \| `SelfAndChildren` |  | `None` | Objects the entry applies to, as for permission entries (default None). |
+| `inheritedObjectType` | string |  |  | Applies the inherited entry only to objects of this class: its name or GUID. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
 

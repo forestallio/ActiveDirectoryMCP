@@ -67,13 +67,15 @@ public sealed partial class EditEngine
     private readonly AdContext _ad;
     private readonly ChangeStore _store;
     private readonly TimeProvider _time;
+    private readonly ISecurityDescriptorAccess _securityDescriptors;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public EditEngine(AdContext ad, ChangeStore store, TimeProvider time)
+    public EditEngine(AdContext ad, ChangeStore store, TimeProvider time, ISecurityDescriptorAccess securityDescriptors)
     {
         _ad = ad;
         _store = store;
         _time = time;
+        _securityDescriptors = securityDescriptors;
     }
 
     public ChangeStore Store => _store;

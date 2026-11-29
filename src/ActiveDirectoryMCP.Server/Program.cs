@@ -49,6 +49,7 @@ builder.Services.AddSingleton<CursorStore>();
 builder.Services.AddSingleton<AuditLog>();
 builder.Services.AddSingleton<AdContext>();
 builder.Services.AddSingleton(sp => new ChangeStore(options.Changes));
+builder.Services.AddSingleton<ISecurityDescriptorAccess, DirectorySecurityAccess>();
 builder.Services.AddSingleton<EditEngine>();
 
 // Output schemas list nullable members (nextCursor, note, ...) as required with type [T, null]; write the nulls so results validate.
