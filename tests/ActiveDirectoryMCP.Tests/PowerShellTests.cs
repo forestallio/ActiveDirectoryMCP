@@ -57,6 +57,10 @@ public sealed class ErrorClassificationTests
     [InlineData("Insufficient access rights to perform the operation", AdErrorKind.AccessDenied)]
     [InlineData("The server has returned the following error: invalid enumeration context.", AdErrorKind.Transient)]
     [InlineData("Unable to contact the server. This may be because this server does not exist", AdErrorKind.Transient)]
+    [InlineData("The \"Test GPO\" GPO was not found in the corp.example domain.", AdErrorKind.NotFound)]
+    [InlineData("A GPO with ID {1} was not found in the corp.example domain.", AdErrorKind.NotFound)]
+    [InlineData("The following Group Policy registry setting was not found: \"HKEY_LOCAL_MACHINE\\Software\\X Y\".", AdErrorKind.NotFound)]
+    [InlineData("The GPO does not have a security principal of type Group named \"G\".", AdErrorKind.NotFound)]
     [InlineData("Something else", AdErrorKind.Other)]
     public void Messages_MapToKinds(string message, AdErrorKind expected) =>
         Assert.Equal(expected, SerialRunspaceExecutor.Classify("Get-ADObject", new InvalidOperationException(message), message).Kind);

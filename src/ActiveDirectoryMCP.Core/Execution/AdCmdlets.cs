@@ -21,6 +21,9 @@ public static class AdCmdlets
     public const string GetADReplicationAttributeMetadata = "Get-ADReplicationAttributeMetadata";
     public const string GetGPO = "Get-GPO";
     public const string GetGPOReport = "Get-GPOReport";
+    public const string GetGPInheritance = "Get-GPInheritance";
+    public const string GetGPPermission = "Get-GPPermission";
+    public const string GetGPRegistryValue = "Get-GPRegistryValue";
 
     // Edit cmdlets (registered tools only in ReadWrite mode).
     public const string NewADUser = "New-ADUser";
@@ -38,8 +41,25 @@ public static class AdCmdlets
     public const string RenameADObject = "Rename-ADObject";
     public const string RemoveADObject = "Remove-ADObject";
     public const string RestoreADObject = "Restore-ADObject";
+    public const string NewGPO = "New-GPO";
+    public const string RemoveGPO = "Remove-GPO";
+    public const string RenameGPO = "Rename-GPO";
+    public const string BackupGPO = "Backup-GPO";
+    public const string RestoreGPO = "Restore-GPO";
+    public const string NewGPLink = "New-GPLink";
+    public const string SetGPLink = "Set-GPLink";
+    public const string RemoveGPLink = "Remove-GPLink";
+    public const string SetGPInheritance = "Set-GPInheritance";
+    public const string SetGPPermission = "Set-GPPermission";
+    public const string SetGPRegistryValue = "Set-GPRegistryValue";
+    public const string RemoveGPRegistryValue = "Remove-GPRegistryValue";
 
-    private static readonly HashSet<string> GroupPolicyCmdlets = new(StringComparer.OrdinalIgnoreCase) { GetGPO, GetGPOReport };
+    private static readonly HashSet<string> GroupPolicyCmdlets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        GetGPO, GetGPOReport, GetGPInheritance, GetGPPermission, GetGPRegistryValue,
+        NewGPO, RemoveGPO, RenameGPO, BackupGPO, RestoreGPO, NewGPLink, SetGPLink, RemoveGPLink, SetGPInheritance, SetGPPermission,
+        SetGPRegistryValue, RemoveGPRegistryValue,
+    };
 
     private static readonly HashSet<string> AllowedCmdlets = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -51,7 +71,7 @@ public static class AdCmdlets
         SetADAccountExpiration, ClearADAccountExpiration, SetADAccountPassword, MoveADObject, RenameADObject, RemoveADObject, RestoreADObject,
     };
 
-    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name);
+    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name);
 
     public static bool RequiresGroupPolicy(string name) => GroupPolicyCmdlets.Contains(name);
 }

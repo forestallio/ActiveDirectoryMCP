@@ -84,13 +84,32 @@ internal static class SchemaPortability
             return;
         }
 
+        // A nullable enum lists null among its values; that value belongs to the null branch, not to the typed one.
+        JsonArray? values = null;
+        if (obj["enum"] is JsonArray all)
+        {
+            values = new JsonArray(all.Where(v => v is not null).Select(v => v!.DeepClone()).ToArray());
+        }
+
         if (dropNull)
         {
             obj["type"] = nonNull[0];
+            if (values is not null)
+            {
+                obj["enum"] = values;
+            }
+
             return;
         }
 
         obj.Remove("type");
-        obj["anyOf"] = new JsonArray(new JsonObject { ["type"] = nonNull[0] }, new JsonObject { ["type"] = "null" });
+        var typed = new JsonObject { ["type"] = nonNull[0] };
+        if (values is not null)
+        {
+            obj.Remove("enum");
+            typed["enum"] = values;
+        }
+
+        obj["anyOf"] = new JsonArray(typed, new JsonObject { ["type"] = "null" });
     }
 }

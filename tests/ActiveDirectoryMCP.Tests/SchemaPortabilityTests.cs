@@ -29,4 +29,24 @@ public sealed class SchemaPortabilityTests
         Assert.Equal(2, cursor.GetProperty("anyOf").GetArrayLength());
         Assert.True(outRewritten.GetProperty("properties").GetProperty("items").GetProperty("items").GetProperty("properties").GetProperty("owner").TryGetProperty("anyOf", out _));
     }
+
+    [Fact]
+    public void NullableEnumsKeepNullOnlyInTheNullBranch()
+    {
+        var schema = JsonDocument.Parse("""
+            {"type":"object","required":["kind"],"properties":{
+              "status":{"type":["string","null"],"enum":["On","Off",null],"default":null},
+              "kind":{"type":["string","null"],"enum":["A",null]}}}
+            """).RootElement;
+
+        var rewritten = SchemaPortability.Rewrite(schema, isInput: true).GetProperty("properties");
+
+        var status = rewritten.GetProperty("status");
+        Assert.Equal("string", status.GetProperty("type").GetString());
+        Assert.Equal(["On", "Off"], status.GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        var kind = rewritten.GetProperty("kind");
+        Assert.False(kind.TryGetProperty("enum", out _));
+        Assert.Equal(["A"], kind.GetProperty("anyOf")[0].GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("null", kind.GetProperty("anyOf")[1].GetProperty("type").GetString());
+    }
 }

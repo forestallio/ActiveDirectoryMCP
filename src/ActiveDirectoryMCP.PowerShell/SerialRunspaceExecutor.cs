@@ -146,6 +146,8 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         iss.LanguageMode = PSLanguageMode.NoLanguage;
         var runspace = RunspaceFactory.CreateRunspace(iss);
         runspace.Open();
+        // There is no interactive host: confirmation comes from the MCP client's tool approval and dryRun (PLAN §2 #15).
+        runspace.SessionStateProxy.SetVariable("ConfirmPreference", ConfirmImpact.None);
 
         using var ps = PS.Create();
         ps.Runspace = runspace;
@@ -206,6 +208,9 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
             "UnauthorizedAccessException" => AdErrorKind.AccessDenied,
             _ when text.Contains("size limit", StringComparison.OrdinalIgnoreCase) => AdErrorKind.SizeLimit,
             _ when text.Contains("Cannot find an object with identity", StringComparison.OrdinalIgnoreCase) => AdErrorKind.NotFound,
+            _ when text.Contains("registry setting was not found", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("does not have a security principal", StringComparison.OrdinalIgnoreCase)
+                || (text.Contains("GPO", StringComparison.Ordinal) && text.Contains("was not found", StringComparison.OrdinalIgnoreCase)) => AdErrorKind.NotFound,
             _ when text.Contains("Insufficient access rights", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("Access is denied", StringComparison.OrdinalIgnoreCase) => AdErrorKind.AccessDenied,
             _ when TransientMarkers.Any(m => text.Contains(m, StringComparison.OrdinalIgnoreCase)) => AdErrorKind.Transient,

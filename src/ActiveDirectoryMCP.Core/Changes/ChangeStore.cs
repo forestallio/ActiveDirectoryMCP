@@ -17,6 +17,12 @@ public static class ChangeOperations
     public const string Rename = "Rename";
     public const string Delete = "Delete";
     public const string Restore = "Restore";
+    public const string GpoCreate = "GpoCreate";
+    public const string GpoDelete = "GpoDelete";
+    public const string GpoUndelete = "GpoUndelete";
+    public const string GpoPermission = "GpoPermission";
+    public const string GpoRegistry = "GpoRegistry";
+    public const string GpoRestore = "GpoRestore";
 }
 
 /// <summary>One change made by the server: what was done to which object (by GUID), the typed values before and after, and how to undo it.</summary>
@@ -56,6 +62,9 @@ public sealed class ChangeRecord
     public string? RollbackOf { get; init; }
 
     public string? RolledBackBy { get; set; }
+
+    /// <summary>Identifier of the server process that made the change, so the changes of one session can be rolled back together.</summary>
+    public string? Session { get; init; }
 }
 
 /// <summary>One JSON file per change under <see cref="ChangeLogOptions.Path"/>. Survives process restarts, so a change can be rolled back later.</summary>

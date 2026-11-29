@@ -111,7 +111,8 @@ public static class PsValueConverter
 
                 return list;
             default:
-                return depth < 1 ? ToNested(value, trim, depth + 1) : value.ToString();
+                // Objects two levels deep (for example the links in Get-GPInheritance output) still become records.
+                return depth < 2 ? ToNested(value, trim, depth + 1) : value.ToString();
         }
     }
 

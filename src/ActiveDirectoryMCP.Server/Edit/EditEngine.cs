@@ -61,7 +61,7 @@ public sealed record EditTarget(DomainTarget Domain, string Server, string Tool,
 /// Applies edits: read the before state on the pinned DC, apply (unless dry run), read the after state, write the change record.
 /// Rollback replays the inverse operation through the same methods, so a rollback is itself a recorded, reversible change.
 /// </summary>
-public sealed class EditEngine
+public sealed partial class EditEngine
 {
     private static readonly string[] AccountAttributes = ["userAccountControl", "accountExpires", "lockoutTime"];
     private readonly AdContext _ad;
@@ -77,6 +77,9 @@ public sealed class EditEngine
     }
 
     public ChangeStore Store => _store;
+
+    /// <summary>Identifies this server process in the change records (ad_rollback_changes session=current).</summary>
+    public string Session { get; } = Guid.NewGuid().ToString("N")[..12];
 
     public Task<EditResult> CreateAsync(EditTarget t, AdCommand command, string objectClass, string plannedDn, AdRecord planned, bool protectedOu, bool dryRun, string? generatedPassword, CancellationToken ct) =>
         Serialized(async () =>
@@ -477,6 +480,19 @@ public sealed class EditEngine
                 var order = new List<Guid> { guid };
                 order.AddRange(((record.Details["descendants"] as JsonArray) ?? []).Select(n => Guid.Parse(n!.GetValue<string>())));
                 return await RestoreAsync(t, order, null, null, dryRun, ct, protect: record.Details["unprotected"]?.GetValue<bool>() == true).ConfigureAwait(false);
+            case ChangeOperations.GpoCreate:
+            case ChangeOperations.GpoUndelete:
+                return await DeleteGpoAsync(t, guid, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.GpoDelete:
+                return await UndeleteGpoAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.GpoPermission:
+                return await SetGpoPermissionAsync(
+                    t, guid, record.Details["trustee"]!.GetValue<string>(), record.Details["trusteeType"]!.GetValue<string>(),
+                    TypedValue.Decode(record.Before["permission"]) as string ?? "None", dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.GpoRegistry:
+                return await RollbackGpoRegistryAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.GpoRestore:
+                return await RestoreGpoAsync(t, guid, Guid.Parse(record.Details["previousBackupId"]!.GetValue<string>()), record.Details["previousBackupPath"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.Restore:
                 var restored = (record.Details["restored"] as JsonArray)?.Count ?? 1;
                 return await DeleteAsync(t, guid, recursive: restored > 1, unprotectFirst: record.Details["protected"]?.GetValue<bool>() == true, dryRun, ct).ConfigureAwait(false);
@@ -558,6 +574,14 @@ public sealed class EditEngine
                 problems.AddRange(ReadRefs(record.Details["added"]).Where(m => !members.Contains(m.DnInGroup)).Select(m => $"{m.Identity} is no longer a member"));
                 problems.AddRange(ReadRefs(record.Details["removed"]).Where(m => members.Contains(m.DnInGroup)).Select(m => $"{m.Identity} is a member again"));
                 break;
+            case ChangeOperations.GpoCreate:
+            case ChangeOperations.GpoUndelete:
+            case ChangeOperations.GpoDelete:
+            case ChangeOperations.GpoPermission:
+            case ChangeOperations.GpoRegistry:
+            case ChangeOperations.GpoRestore:
+                problems.AddRange(await CheckGpoAsync(record, ct).ConfigureAwait(false));
+                break;
             case ChangeOperations.Delete:
                 var state = await DeletedStateAsync(server, guid, ct).ConfigureAwait(false);
                 if (state is null)
@@ -575,7 +599,7 @@ public sealed class EditEngine
         return problems;
     }
 
-    private async Task<EditResult> Serialized(Func<Task<EditResult>> body, CancellationToken ct)
+    private async Task<T> Serialized<T>(Func<Task<T>> body, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -609,6 +633,7 @@ public sealed class EditEngine
             Reversible = reversible,
             IrreversibleReason = reason,
             RollbackOf = t.RollbackOf,
+            Session = Session,
         };
         _store.Save(record);
         if (t.RollbackOf is not null)

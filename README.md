@@ -2,9 +2,9 @@
 
 # ActiveDirectoryMCP
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects.
+A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects and Group Policy Objects.
 
-> **Status:** early development (0.1.0). Read-only, edit and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
+> **Status:** early development (0.1.0). Read-only, edit, Group Policy and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
 
 ## Design in short
 
@@ -36,11 +36,11 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
   - Windows Server: `Install-WindowsFeature RSAT-AD-PowerShell, GPMC`
   - Windows 10/11: `Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0` and `Add-WindowsCapability -Online -Name Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0`
 
-  The Group Policy module is needed only for `ad_list_gpos` and `ad_get_gpo_report`.
+  The Group Policy module is needed only for the GPO tools (`ad_*gpo*`).
 - Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445).
 - No .NET installation: the build output is self-contained.
 
-**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have. No credentials are stored.
+**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, and linking a GPO needs write access to the OU. No credentials are stored.
 
 **To build:** the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, on any Windows x64 machine (it can be the same machine).
 
@@ -174,6 +174,9 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_get_object_acl` | Owner and DACL with trustee names and schema GUIDs resolved |
 | `ad_get_attribute_history` | Replication metadata: when each attribute last changed and on which DC |
 | `ad_list_gpos`, `ad_get_gpo_report` | Group Policy Objects with their links, and one GPO's settings report |
+| `ad_get_gpo` | One GPO with status, versions, links and permissions |
+| `ad_get_gpo_inheritance` | GPOs that apply to an OU or the domain, in precedence order, and whether inheritance is blocked |
+| `ad_get_gpo_registry_value` | Registry-based (Administrative Templates) settings configured in a GPO under a key |
 | `ad_list_deleted_objects` | Objects in the Deleted Objects container |
 
 **Edit (`ReadWrite` mode only)**
@@ -188,8 +191,17 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_move_object`, `ad_rename_object` | Move to another OU, rename |
 | `ad_delete_object` | Delete; `recursive` for containers, `removeProtection` for objects protected from accidental deletion |
 | `ad_restore_object` | Restore from the AD Recycle Bin by objectGUID or last known name |
+| `ad_create_gpo`, `ad_delete_gpo` | Create a GPO; delete a GPO and its links (backed up first, restorable with the same GUID) |
+| `ad_set_gpo` | Rename a GPO, or set its status (all, user or computer settings disabled) |
+| `ad_set_gpo_link`, `ad_set_gpo_inheritance` | Link, change (enabled, enforced, order) or unlink a GPO on an OU or the domain; block or unblock inheritance |
+| `ad_set_gpo_permission` | Permission of a user, group or computer on a GPO, including security filtering |
+| `ad_set_gpo_registry_value` | Set, disable or remove a registry-based policy setting |
+| `ad_backup_gpo`, `ad_restore_gpo` | Back up a GPO; restore a GPO's settings and permissions from a backup |
 | `ad_rollback_change` | Undo a recorded change |
+| `ad_rollback_changes` | Undo several changes, newest first: a list, everything since a time, or everything of a server session |
 | `ad_list_changes` | Recorded changes on this machine, newest first |
+
+Group Policy editing covers what the Microsoft GroupPolicy module can do. Security settings (user rights, restricted groups, security options), audit policy, scripts, Group Policy Preferences, software installation, WMI filters and site links are not supported.
 
 **Resources:** `admcp://config/effective` (mode, identity, pinned domain controllers, limits, log folders) and, in `ReadWrite` mode, `admcp://changes/{changeId}` (one recorded change with typed before and after values).
 
@@ -199,7 +211,12 @@ Every edit tool takes `dryRun=true` to preview: it reads the current values and 
 
 `ad_rollback_change` applies the inverse of a recorded change: previous attribute values are written back, created objects are deleted, deleted objects are restored from the Recycle Bin, moves, renames, membership and account-state changes are reversed. The target is found by objectGUID, so a later move or rename does not break it. If the object changed after the recorded change, nothing is done and the differences are returned; `force=true` rolls back anyway. A rollback is itself a recorded change and can be rolled back. Password resets and unlocks cannot be rolled back, and a deletion cannot be undone when the Recycle Bin is not enabled; the tools say so in their result.
 
+Group Policy changes follow the same model. A GPO setting, permission or restore is preceded by a `Backup-GPO`, whose ID is in the change record, so `ad_restore_gpo` can also bring back the whole GPO as it was. Rolling back a GPO deletion restores the GPO's directory object from the Recycle Bin, then its settings and permissions from the backup (same GUID), then its links. Name, status, links and inheritance blocking are attributes of the GPO or of the OU and are rolled back like attribute changes.
+
+`ad_rollback_changes` undoes several changes in one call, newest first, for example `session=current` for everything done through the running server. Changes that were already rolled back, and change + rollback pairs, are skipped; it stops at the first failure. Run it with `dryRun=true` first.
+
 - **Change log:** `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\<changeId>.json`, one file per applied change. `ad_rollback_change` reads it, also after a restart; changes made on another machine cannot be rolled back here. Passwords are not recorded.
+- **GPO backups:** `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\gpo-backups`, one folder per backup. They contain the GPO's settings; delete old ones when you no longer need to roll back.
 - **Audit log:** `%LOCALAPPDATA%\ActiveDirectoryMCP\audit\audit-YYYYMMDD.jsonl`, one line per tool call with its arguments (password arguments masked), error, duration and `changeId`.
 - Both are plain files owned by the user who runs the server; they are a convenience, not tamper-proof evidence. Active Directory's own auditing (events 4738, 4728, 5136, ...) remains the authoritative record.
 
@@ -222,6 +239,7 @@ Every edit tool takes `dryRun=true` to preview: it reads the current values and 
 | "Insufficient access rights" or "Access is denied" | The account lacks the Active Directory permission. Objects protected from accidental deletion need `removeProtection=true` to be deleted. |
 | A group with more than 5000 members fails in `ad_get_group_members` | Use `ad_search_objects` with the LDAP filter given in the error message. |
 | Results are cut off (`truncated: true`) | Narrow the query or raise `Limits:MaxResults`. |
+| `ad_rollback_changes` dry run shows a step as blocked | The check runs against the current state; a step that depends on an earlier rollback in the same list (for example deleting a GPO whose link is removed first) passes when the batch runs. |
 
 ## Update and uninstall
 
@@ -240,7 +258,7 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
 - `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
-- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback). Run them only in a lab.
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback). Run them only in a lab.
 
 Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 

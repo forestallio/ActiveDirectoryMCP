@@ -137,6 +137,7 @@ var mcp = builder.Services
 if (options.Mode == ServerMode.ReadWrite)
 {
     mcp.WithTools<EditTools>(toolJson)
+        .WithTools<GpoEditTools>(toolJson)
         .WithTools<ChangeTools>(toolJson)
         .WithResources<ChangeResources>();
 }
