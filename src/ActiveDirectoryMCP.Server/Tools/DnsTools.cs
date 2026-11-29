@@ -13,8 +13,8 @@ public sealed record DnsZoneListResult(string Server, IReadOnlyList<AdRecord> Zo
 [McpServerToolType]
 public sealed class DnsTools
 {
-    internal const string DomainText = "DNS name of the domain. Default: the configured default domain or the computer's domain.";
-    internal const string ServerText = "DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller.";
+    internal const string DomainText = "DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain.";
+    internal const string ServerText = "DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller.";
     internal const string ZoneText = "Zone name, for example corp.example or 10.in-addr.arpa.";
     private readonly AdContext _ad;
 
@@ -182,7 +182,25 @@ public sealed class DnsTools
     };
 
     private async Task<string> ServerAsync(string? domain, string? dnsServer, CancellationToken ct) =>
-        string.IsNullOrWhiteSpace(dnsServer) ? (await _ad.Domains.ResolveAsync(domain, ct).ConfigureAwait(false)).Server : dnsServer.Trim();
+        await DnsServerAsync(_ad, await _ad.Domains.ResolveAsync(domain, ct).ConfigureAwait(false), dnsServer, ct).ConfigureAwait(false);
+
+    /// <summary>
+    /// The DNS server to use: the domain's pinned DC, or the given one if it is a domain controller of that domain (PLAN §2 #27 A), so a tool argument
+    /// cannot send the administrator's credentials to another host.
+    /// </summary>
+    internal static async Task<string> DnsServerAsync(AdContext ad, ActiveDirectoryMCP.Core.Directory.DomainTarget target, string? dnsServer, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(dnsServer))
+        {
+            return target.Server;
+        }
+
+        var wanted = dnsServer.Trim().TrimEnd('.');
+        var hosts = (await ad.RunAsync(AdCommand.Create(AdCmdlets.GetADDomainController).With("Filter", "*").With("Server", target.Server), ct).ConfigureAwait(false))
+            .Select(d => d.GetString("HostName")).OfType<string>().ToList();
+        return hosts.FirstOrDefault(h => string.Equals(h, wanted, StringComparison.OrdinalIgnoreCase) || string.Equals(h.Split('.')[0], wanted, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"dnsServer '{dnsServer}' is not a domain controller of {target.DnsName} ({string.Join(", ", hosts)}).");
+    }
 
     private async Task<bool> ZoneExistsAsync(string server, string zone, CancellationToken ct)
     {

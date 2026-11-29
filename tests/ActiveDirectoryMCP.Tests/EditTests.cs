@@ -328,6 +328,15 @@ public sealed class EditTests : IDisposable
         Assert.Equal("alice", masked["identity"].GetString());
         Assert.Equal("***", masked["newPassword"].GetString());
         Assert.True(masked["generatePassword"].GetBoolean());
+
+        // Secret attributes inside attribute maps, at any depth.
+        var nested = AuditLog.MaskSecrets(new Dictionary<string, JsonElement>
+        {
+            ["replace"] = JsonDocument.Parse("""{"description":"x","unicodePwd":{"base64":"AAAA"},"ms-Mcs-AdmPwd":"p","pwdLastSet":0}""").RootElement.Clone(),
+            ["otherAttributes"] = JsonDocument.Parse("""[{"msLAPS-Password":"q"}]""").RootElement.Clone(),
+        });
+        Assert.Equal("""{"description":"x","unicodePwd":"***","ms-Mcs-AdmPwd":"***","pwdLastSet":0}""", nested["replace"].GetRawText());
+        Assert.Equal("""[{"msLAPS-Password":"***"}]""", nested["otherAttributes"].GetRawText());
     }
 
     [Theory]

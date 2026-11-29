@@ -31,7 +31,7 @@ public sealed partial class EditEngine
     private const SdParts BaseParts = SdParts.Owner | SdParts.Group | SdParts.Dacl;
 
     public Task<EditResult> SetAclAsync(EditTarget t, Guid guid, AclEdit edit, bool dryRun, CancellationToken ct) =>
-        Serialized(() => ApplyAclAsync(t, guid, edit.TouchesSacl ? BaseParts | SdParts.Sacl : BaseParts, current =>
+        Serialized(t, ct => ApplyAclAsync(t, guid, edit.TouchesSacl ? BaseParts | SdParts.Sacl : BaseParts, current =>
         {
             var sd = AclEditor.Load(current);
             var changes = new List<string>();
@@ -107,7 +107,7 @@ public sealed partial class EditEngine
         }, dryRun, ct), ct);
 
     private Task<EditResult> RollbackAclAsync(EditTarget t, ChangeRecord record, bool dryRun, CancellationToken ct) =>
-        Serialized(() => ApplyAclAsync(t, record.TargetGuid, RecordedParts(record) | BaseParts, _ =>
+        Serialized(t, ct => ApplyAclAsync(t, record.TargetGuid, RecordedParts(record) | BaseParts, _ =>
         {
             var previous = TypedValue.Decode(record.Before["securityDescriptor"]) as byte[]
                 ?? throw new ArgumentException($"Change {record.ChangeId} has no recorded security descriptor.");
@@ -197,6 +197,24 @@ public sealed partial class EditEngine
         return parts;
     }
 
+    /// <summary>The explicit DACL entries and the protection flag of a snapshot, as a comparable text; null when the snapshot has no descriptor.</summary>
+    private static string? ExplicitDacl(JsonObject snapshot)
+    {
+        if (TypedValue.Decode(snapshot["securityDescriptor"]) is not byte[] bytes)
+        {
+            return null;
+        }
+
+        var sd = new RawSecurityDescriptor(bytes, 0);
+        var entries = (sd.DiscretionaryAcl ?? new RawAcl(GenericAcl.AclRevision, 0)).Cast<GenericAce>().Where(a => !a.IsInherited).Select(a =>
+        {
+            var ace = new byte[a.BinaryLength];
+            a.GetBinaryForm(ace, 0);
+            return Convert.ToBase64String(ace);
+        });
+        return $"{sd.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected)}|{string.Join(",", entries)}";
+    }
+
     private static bool Same(JsonObject a, JsonObject b, string key) =>
         string.Equals(TypedValue.Canonical(a[key]), TypedValue.Canonical(b[key]), StringComparison.Ordinal);
 
@@ -247,9 +265,10 @@ public sealed partial class EditEngine
             problems.Add($"the owner is now {TypedValue.Decode(now["owner"])}, the change left {TypedValue.Decode(record.After["owner"])}");
         }
 
-        if (parts.HasFlag(SdParts.Dacl) && !Same(now, record.After, "dacl"))
+        // Only the explicit entries and the protection flag: the rollback writes those, and inherited entries change whenever a parent's ACL changes.
+        if (parts.HasFlag(SdParts.Dacl) && (ExplicitDacl(now) is not { } nowDacl || ExplicitDacl(record.After) is not { } afterDacl ? !Same(now, record.After, "dacl") : nowDacl != afterDacl))
         {
-            problems.Add("the DACL changed after this change (compare with ad_get_object_acl)");
+            problems.Add("the DACL's explicit entries or its protection changed after this change (compare with ad_get_object_acl)");
         }
 
         if (parts.HasFlag(SdParts.Sacl) && !Same(now, record.After, "sacl"))

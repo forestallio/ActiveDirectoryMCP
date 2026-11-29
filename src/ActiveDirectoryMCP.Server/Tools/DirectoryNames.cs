@@ -53,13 +53,21 @@ internal static partial class DirectoryNames
             return [];
         }
 
-        return GpLinkPattern().Matches(gpLink)
-            .Select(m => (Guid: Guid.Parse(m.Groups["guid"].Value), Options: int.Parse(m.Groups["opt"].Value, System.Globalization.CultureInfo.InvariantCulture)))
-            .Select(x => new GpoLink(x.Guid, (x.Options & 1) == 0, (x.Options & 2) != 0))
-            .ToList();
+        // A malformed entry (written by hand or by another tool) is skipped, so one bad gPLink does not break the listing of a whole domain.
+        var links = new List<GpoLink>();
+        foreach (Match m in GpLinkPattern().Matches(gpLink))
+        {
+            if (Guid.TryParse(m.Groups["guid"].Value, out var guid)
+                && int.TryParse(m.Groups["opt"].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var options))
+            {
+                links.Add(new GpoLink(guid, (options & 1) == 0, (options & 2) != 0));
+            }
+        }
+
+        return links;
     }
 
-    [GeneratedRegex(@"\[LDAP://cn=\{(?<guid>[0-9a-f-]{36})\}[^;\]]*;(?<opt>\d+)\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\[LDAP://cn=\{(?<guid>[0-9a-f-]{36})\}[^;\]]*;(?<opt>[0-9]+)\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GpLinkPattern();
 }
 

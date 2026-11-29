@@ -1,5 +1,6 @@
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
+using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Execution;
 using Microsoft.Extensions.Logging;
 using Microsoft.PowerShell;
@@ -23,14 +24,19 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ILogger<SerialRunspaceExecutor> _logger;
+    private static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(15);
     private readonly TimeSpan _timeout;
+    private readonly TimeSpan _writeTimeout;
     private readonly HashSet<string> _loadedModules = new(StringComparer.OrdinalIgnoreCase);
     private Runspace? _runspace;
 
-    public SerialRunspaceExecutor(ILogger<SerialRunspaceExecutor> logger, TimeSpan timeout)
+    /// <param name="timeout">Limit for read commands.</param>
+    /// <param name="writeTimeout">Limit for write commands (a recursive delete or a GPO restore can take longer). Default: five times <paramref name="timeout"/>.</param>
+    public SerialRunspaceExecutor(ILogger<SerialRunspaceExecutor> logger, TimeSpan timeout, TimeSpan? writeTimeout = null)
     {
         _logger = logger;
         _timeout = timeout;
+        _writeTimeout = writeTimeout ?? timeout * 5;
     }
 
     public async Task<IReadOnlyList<AdRecord>> InvokeAsync(AdCommand command, CancellationToken cancellationToken)
@@ -67,7 +73,7 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
         }
     }
 
-    public async Task<int> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken)
+    public async Task<ForEachResult> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken)
     {
         foreach (var name in new[] { source.Name, target.Name })
         {
@@ -89,13 +95,15 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
             var picked = (await RunRawAsync(runspace, source, cancellationToken).ConfigureAwait(false))
                 .Where(o => select(PsValueConverter.ToRecord(o, source.TrimLargeValues, source.PreserveTypes)))
                 .ToList();
+            var output = new List<AdRecord>();
             foreach (var item in picked)
             {
                 // The object comes from the source cmdlet's output; it is bound as a parameter value, never turned into script text.
-                await RunRawAsync(runspace, target.Clone().With(objectParameter, item), cancellationToken).ConfigureAwait(false);
+                output.AddRange((await RunRawAsync(runspace, target.Clone().With(objectParameter, item), cancellationToken).ConfigureAwait(false))
+                    .Select(o => PsValueConverter.ToRecord(o, target.TrimLargeValues, target.PreserveTypes)));
             }
 
-            return picked.Count;
+            return new ForEachResult(picked.Count, output);
         }
         finally
         {
@@ -116,58 +124,113 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
 
     private async Task<IReadOnlyList<PSObject>> RunRawAsync(Runspace runspace, AdCommand command, CancellationToken cancellationToken)
     {
-        using var ps = PS.Create();
-        ps.Runspace = runspace;
-        ps.AddCommand(command.Name);
-        foreach (var parameter in command.Parameters)
+        if (!command.IsReadOnly)
         {
-            if (parameter.IsSwitch)
-            {
-                ps.AddParameter(parameter.Name);
-            }
-            else
-            {
-                ps.AddParameter(parameter.Name, parameter.Value);
-            }
+            EditScope.Wrote(command.ToString());
         }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_timeout);
-        using var registration = timeout.Token.Register(() =>
-        {
-            try
-            {
-                ps.BeginStop(null, null);
-            }
-            catch (InvalidOperationException)
-            {
-            }
-        });
-
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        PSDataCollection<PSObject> output;
+        var ps = PS.Create();
+        var abandoned = false;
         try
         {
-            output = await ps.InvokeAsync().ConfigureAwait(false);
+            ps.Runspace = runspace;
+            ps.AddCommand(command.Name);
+            foreach (var parameter in command.Parameters)
+            {
+                if (parameter.IsSwitch)
+                {
+                    ps.AddParameter(parameter.Name);
+                }
+                else
+                {
+                    ps.AddParameter(parameter.Name, parameter.Value);
+                }
+            }
+
+            var limit = command.IsReadOnly ? _timeout : _writeTimeout;
+            var uncertain = command.IsReadOnly ? string.Empty : " The outcome of this write is uncertain.";
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(limit);
+            using var registration = timeout.Token.Register(() =>
+            {
+                try
+                {
+                    ps.BeginStop(null, null);
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            });
+
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var invoke = ps.InvokeAsync();
+            PSDataCollection<PSObject> output;
+            try
+            {
+                // Stop is only a request: a cmdlet waiting in native code (SMB, DCOM, LDAP) may ignore it. After a grace period the runspace is given up
+                // and the next command gets a new one, so one stuck call cannot block the server (PLAN §2 #27 C).
+                output = await invoke.WaitAsync(limit + StopGrace).ConfigureAwait(false);
+            }
+            catch (TimeoutException ex)
+            {
+                abandoned = true;
+                Abandon(runspace, ps, invoke);
+                throw new AdCommandException(AdErrorKind.Timeout, command.Name,
+                    $"{command.Name} did not finish within {limit.TotalSeconds:0} seconds and did not stop; the PowerShell session was replaced.{uncertain}", ex);
+            }
+            catch (Exception ex) when (timeout.IsCancellationRequested && ex is PipelineStoppedException or OperationCanceledException or RuntimeException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new AdCommandException(AdErrorKind.Timeout, command.Name, $"{command.Name} did not finish within {limit.TotalSeconds:0} seconds and was stopped.{uncertain}", ex);
+            }
+            catch (RuntimeException ex)
+            {
+                throw Classify(command.Name, ex.ErrorRecord?.Exception ?? ex, ex.Message, ex.ErrorRecord?.CategoryInfo.Category);
+            }
+
+            if (ps.Streams.Error.Count > 0)
+            {
+                var error = ps.Streams.Error[0];
+                throw Classify(command.Name, error.Exception, error.ToString(), error.CategoryInfo.Category);
+            }
+
+            _logger.LogDebug("{Command} returned {Count} objects in {Ms} ms", command, output.Count, started.ElapsedMilliseconds);
+            return output.ToList();
         }
-        catch (Exception ex) when (timeout.IsCancellationRequested && ex is PipelineStoppedException or OperationCanceledException or RuntimeException)
+        finally
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new AdCommandException(AdErrorKind.Timeout, command.Name, $"{command.Name} did not finish within {_timeout.TotalSeconds:0} seconds and was stopped.", ex);
+            if (!abandoned)
+            {
+                ps.Dispose();
+            }
         }
-        catch (RuntimeException ex)
+    }
+
+    /// <summary>Forgets a runspace whose command does not stop; it is disposed if the command ever returns.</summary>
+    private void Abandon(Runspace runspace, PS ps, Task invoke)
+    {
+        _logger.LogWarning("A command did not stop after its timeout; the PowerShell runspace is replaced.");
+        if (ReferenceEquals(_runspace, runspace))
         {
-            throw Classify(command.Name, ex.ErrorRecord?.Exception ?? ex, ex.Message, ex.ErrorRecord?.CategoryInfo.Category);
+            _runspace = null;
+            _loadedModules.Clear();
         }
 
-        if (ps.Streams.Error.Count > 0)
-        {
-            var error = ps.Streams.Error[0];
-            throw Classify(command.Name, error.Exception, error.ToString(), error.CategoryInfo.Category);
-        }
-
-        _logger.LogDebug("{Command} returned {Count} objects in {Ms} ms", command, output.Count, started.ElapsedMilliseconds);
-        return output.ToList();
+        _ = invoke.ContinueWith(
+            _ =>
+            {
+                try
+                {
+                    ps.Dispose();
+                    runspace.Dispose();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or PSInvalidOperationException)
+                {
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private Runspace EnsureRunspace()

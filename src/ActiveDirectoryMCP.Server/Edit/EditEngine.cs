@@ -64,6 +64,7 @@ public sealed record EditTarget(DomainTarget Domain, string Server, string Tool,
 /// </summary>
 public sealed partial class EditEngine
 {
+    private const string TemplateMinorRevision = "msPKI-Template-Minor-Revision";
     private static readonly string[] AccountAttributes = ["userAccountControl", "accountExpires", "lockoutTime"];
     private readonly AdContext _ad;
     private readonly ChangeStore _store;
@@ -87,7 +88,7 @@ public sealed partial class EditEngine
     public string Session { get; } = Guid.NewGuid().ToString("N")[..12];
 
     public Task<EditResult> CreateAsync(EditTarget t, AdCommand command, string objectClass, string plannedDn, AdRecord planned, bool protectedOu, bool dryRun, string? generatedPassword, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             if (dryRun)
             {
@@ -104,7 +105,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> SetAttributesAsync(EditTarget t, Guid guid, AttributeOps ops, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             if (ops.IsEmpty)
             {
@@ -112,12 +113,17 @@ public sealed partial class EditEngine
             }
 
             var names = ops.Names;
+            var secrets = names.Where(SecretAttributes.IsSecret).ToList();
+            var oneWay = names.Where(SecretAttributes.IsOneWay).ToList();
+            string? irreversible = secrets.Count > 0
+                ? $"The values of {string.Join(", ", secrets)} are secrets and are not recorded, so this change cannot be rolled back."
+                : oneWay.Count > 0 ? $"Active Directory does not accept the previous value of {string.Join(", ", oneWay)} back (pwdLastSet takes only 0 or -1, lockoutTime only 0)." : null;
             var dn = await DnAsync(t.Server, guid, ct).ConfigureAwait(false);
-            var before = await SnapshotAsync(t.Server, guid, names, ct).ConfigureAwait(false);
+            var before = Masked(await SnapshotAsync(t.Server, guid, names, ct).ConfigureAwait(false));
             var beforeDisplay = Display(before);
             if (dryRun)
             {
-                return new EditResult(null, true, ChangeOperations.SetAttributes, dn, guid, beforeDisplay, Display(Intended(before, ops)), true, null, t.Server, null);
+                return new EditResult(null, true, ChangeOperations.SetAttributes, dn, guid, beforeDisplay, Display(Masked(Intended(before, ops))), irreversible is null, irreversible, t.Server, null);
             }
 
             var command = AdCommand.Create(AdCmdlets.SetADObject).With("Identity", guid.ToString()).With("Server", t.Server).Writes();
@@ -142,21 +148,32 @@ public sealed partial class EditEngine
             }
 
             await _ad.RunAsync(command, ct).ConfigureAwait(false);
-            var after = await SnapshotAsync(t.Server, guid, names, ct).ConfigureAwait(false);
+            var after = Masked(await SnapshotAsync(t.Server, guid, names, ct).ConfigureAwait(false));
             var afterDisplay = Display(after);
             var details = new JsonObject
             {
-                ["replace"] = EncodeOps(ops.Replace),
-                ["add"] = EncodeOps(ops.Add),
-                ["remove"] = EncodeOps(ops.Remove),
+                ["replace"] = Masked(EncodeOps(ops.Replace)),
+                ["add"] = Masked(EncodeOps(ops.Add)),
+                ["remove"] = Masked(EncodeOps(ops.Remove)),
                 ["clear"] = new JsonArray(ops.Clear.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             };
-            var record = Save(t, ChangeOperations.SetAttributes, guid, dn, null, before, after, details, true, null);
-            return new EditResult(record.ChangeId, false, ChangeOperations.SetAttributes, dn, guid, beforeDisplay, afterDisplay, true, null, t.Server, null);
+            var record = Save(t, ChangeOperations.SetAttributes, guid, dn, null, before, after, details, irreversible is null, irreversible);
+            return new EditResult(record.ChangeId, false, ChangeOperations.SetAttributes, dn, guid, beforeDisplay, afterDisplay, irreversible is null, irreversible, t.Server, null);
         }, ct);
 
+    /// <summary>The snapshot or operation list with secret attribute values replaced, so they never reach a change record.</summary>
+    private static JsonObject Masked(JsonObject values)
+    {
+        foreach (var name in values.Select(kv => kv.Key).Where(SecretAttributes.IsSecret).ToList())
+        {
+            values[name] = values[name] is null ? null : TypedValue.Encode(SecretAttributes.Masked);
+        }
+
+        return values;
+    }
+
     public Task<EditResult> AccountStateAsync(EditTarget t, Guid guid, AccountAction action, DateTime? expiration, long? restoreAccountExpires, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var dn = await DnAsync(t.Server, guid, ct).ConfigureAwait(false);
             var before = await SnapshotAsync(t.Server, guid, AccountAttributes, ct).ConfigureAwait(false);
@@ -197,7 +214,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> PasswordResetAsync(EditTarget t, Guid guid, string password, bool generated, bool changeAtLogon, bool unlock, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             const string reason = "A password reset cannot be undone: the previous password is not known.";
             var dn = await DnAsync(t.Server, guid, ct).ConfigureAwait(false);
@@ -229,7 +246,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> MembershipAsync(EditTarget t, Guid groupGuid, IReadOnlyList<MemberRef> add, IReadOnlyList<MemberRef> remove, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var (groupDn, members) = await MembersAsync(t.Server, groupGuid, ct).ConfigureAwait(false);
             var toAdd = add.Where(m => !members.Contains(m.DnInGroup)).ToList();
@@ -266,7 +283,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> MoveAsync(EditTarget t, Guid guid, string targetPath, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var dn = await DnAsync(t.Server, guid, ct).ConfigureAwait(false);
             await EnsureExistsAsync(t.Server, targetPath, ct).ConfigureAwait(false);
@@ -283,12 +300,22 @@ public sealed partial class EditEngine
             var newDn = await DnAsync(t.Server, guid, ct).ConfigureAwait(false);
             var after = new JsonObject { ["distinguishedName"] = TypedValue.Encode(newDn) };
             var afterDisplay = Display(after);
-            var record = Save(t, ChangeOperations.Move, guid, newDn, null, before, after, new JsonObject { ["fromParent"] = fromParent, ["toParent"] = targetPath }, true, null);
+            Guid? parentGuid = null;
+            try
+            {
+                parentGuid = await GuidOfAsync(t.Server, fromParent, ct).ConfigureAwait(false);
+            }
+            catch (AdCommandException)
+            {
+            }
+
+            var record = Save(t, ChangeOperations.Move, guid, newDn, null, before, after,
+                new JsonObject { ["fromParent"] = fromParent, ["fromParentGuid"] = parentGuid?.ToString(), ["toParent"] = targetPath }, true, null);
             return new EditResult(record.ChangeId, false, ChangeOperations.Move, newDn, guid, beforeDisplay, afterDisplay, true, null, t.Server, null);
         }, ct);
 
     public Task<EditResult> RenameAsync(EditTarget t, Guid guid, string newName, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var row = await ReadAsync(t.Server, guid, ["name"], typed: false, ct).ConfigureAwait(false);
             var dn = row.GetString("DistinguishedName") ?? string.Empty;
@@ -309,7 +336,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> DeleteAsync(EditTarget t, Guid guid, bool recursive, bool unprotectFirst, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var row = await ReadAsync(t.Server, guid, ["name", "objectClass", "ProtectedFromAccidentalDeletion"], typed: false, ct).ConfigureAwait(false);
             var dn = row.GetString("DistinguishedName") ?? string.Empty;
@@ -360,6 +387,7 @@ public sealed partial class EditEngine
                 ["recursive"] = recursive,
                 ["recycleBin"] = recycleBin,
                 ["unprotected"] = unprotect,
+                ["partition"] = NamingContextOf(dn),
                 ["descendants"] = new JsonArray(descendants.Select(d => (JsonNode?)JsonValue.Create(d)).ToArray()),
             };
             var record = Save(t, ChangeOperations.Delete, guid, dn, objectClass, before, after, details, recycleBin, reason);
@@ -367,11 +395,12 @@ public sealed partial class EditEngine
         }, ct);
 
     /// <param name="protect">Set protection from accidental deletion again after the restore (it was removed before the recorded delete).</param>
-    public Task<EditResult> RestoreAsync(EditTarget t, IReadOnlyList<Guid> guids, string? newName, string? targetPath, bool dryRun, CancellationToken ct, bool protect = false) =>
-        Serialized(async () =>
+    /// <param name="partition">Naming context the objects were deleted from (Configuration, DomainDnsZones, ...); null: the domain partition.</param>
+    public Task<EditResult> RestoreAsync(EditTarget t, IReadOnlyList<Guid> guids, string? newName, string? targetPath, bool dryRun, CancellationToken ct, bool protect = false, string? partition = null) =>
+        Serialized(t, async ct =>
         {
             var main = guids[0];
-            var deleted = await DeletedStateAsync(t.Server, main, ct).ConfigureAwait(false)
+            var deleted = await DeletedStateAsync(t.Server, main, ct, partition).ConfigureAwait(false)
                 ?? throw new AdCommandException(AdErrorKind.NotFound, AdCmdlets.RestoreADObject, $"No deleted object with objectGUID {main} was found.");
             if (deleted.GetBoolean("isRecycled") == true)
             {
@@ -392,15 +421,35 @@ public sealed partial class EditEngine
                     $"Would restore {label}{(guids.Count > 1 ? $" and {guids.Count - 1} objects that were below it" : string.Empty)}.", t.Server, null);
             }
 
+            // The main object first; then the objects below it. One of those that is already live (restored by hand) is skipped, and one that fails
+            // is reported, so the record lists what really came back and the rest can still be restored with ad_restore_object.
+            var restored = new List<Guid>();
+            var failed = new List<string>();
             for (var i = 0; i < guids.Count; i++)
             {
+                if (i > 0 && await TryDnAsync(t.Server, guids[i], ct).ConfigureAwait(false) is not null)
+                {
+                    continue;
+                }
+
                 var command = AdCommand.Create(AdCmdlets.RestoreADObject).With("Identity", guids[i].ToString()).With("Server", t.Server).Writes();
                 if (i == 0)
                 {
                     command.With("NewName", newName).With("TargetPath", targetPath);
+                    await _ad.RunAsync(command, ct).ConfigureAwait(false);
+                    restored.Add(guids[i]);
+                    continue;
                 }
 
-                await _ad.RunAsync(command, ct).ConfigureAwait(false);
+                try
+                {
+                    await _ad.RunAsync(command, ct).ConfigureAwait(false);
+                    restored.Add(guids[i]);
+                }
+                catch (AdCommandException ex)
+                {
+                    failed.Add($"{guids[i]}: {ex.Message}");
+                }
             }
 
             if (protect)
@@ -413,17 +462,29 @@ public sealed partial class EditEngine
             var afterDisplay = Display(after);
             var details = new JsonObject
             {
-                ["restored"] = new JsonArray(guids.Select(g => (JsonNode?)JsonValue.Create(g.ToString())).ToArray()),
+                ["restored"] = new JsonArray(restored.Select(g => (JsonNode?)JsonValue.Create(g.ToString())).ToArray()),
+                ["notRestored"] = new JsonArray(failed.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()),
                 ["newName"] = newName,
                 ["targetPath"] = targetPath,
                 ["protected"] = protect,
             };
             var record = Save(t, ChangeOperations.Restore, main, dn, null, before, after, details, true, null);
-            return new EditResult(record.ChangeId, false, ChangeOperations.Restore, dn, main, beforeDisplay, afterDisplay, true, null, t.Server, null);
+            return new EditResult(record.ChangeId, false, ChangeOperations.Restore, dn, main, beforeDisplay, afterDisplay, true,
+                failed.Count == 0 ? null : $"{failed.Count} of the objects below it were not restored: {string.Join("; ", failed)}", t.Server, null);
         }, ct);
 
     /// <summary>Applies the inverse of a recorded change, after checking that the object is still in the recorded after state.</summary>
     public async Task<EditResult> RollbackAsync(string changeId, bool dryRun, bool force, CancellationToken ct)
+    {
+        var known = _store.Get(changeId) ?? throw new ArgumentException($"Change '{changeId}' was not found in {_store.Folder}.");
+        var domain = await _ad.Domains.ResolveAsync(known.Domain, ct).ConfigureAwait(false);
+        var target = new EditTarget(domain, known.Server, "ad_rollback_change", known.ChangeId);
+
+        // The record is read again, checked and rolled back under the edit gate, so no other edit can change the object between the check and the inverse.
+        return await Serialized(target, ct => RollbackLockedAsync(target, changeId, dryRun, force, ct), ct).ConfigureAwait(false);
+    }
+
+    private async Task<EditResult> RollbackLockedAsync(EditTarget t, string changeId, bool dryRun, bool force, CancellationToken ct)
     {
         var record = _store.Get(changeId) ?? throw new ArgumentException($"Change '{changeId}' was not found in {_store.Folder}.");
         if (record.RolledBackBy is not null && !force && IsRolledBack(record, _store.Get))
@@ -436,8 +497,6 @@ public sealed partial class EditEngine
             throw new ArgumentException($"Change {changeId} cannot be rolled back: {record.IrreversibleReason}");
         }
 
-        var domain = await _ad.Domains.ResolveAsync(record.Domain, ct).ConfigureAwait(false);
-        var t = new EditTarget(domain, record.Server, "ad_rollback_change", record.ChangeId);
         var mismatches = await CheckAsync(record, ct).ConfigureAwait(false);
         if (mismatches.Count > 0 && !force)
         {
@@ -464,6 +523,13 @@ public sealed partial class EditEngine
                     }
                 }
 
+                // A certificate template's minor revision tells CAs and clients to reload it: the rollback raises it again instead of moving it back.
+                if (ops.Replace.ContainsKey(TemplateMinorRevision))
+                {
+                    var current = await ReadAsync(t.Server, guid, [TemplateMinorRevision], typed: false, ct).ConfigureAwait(false);
+                    ops.Replace[TemplateMinorRevision] = (int)(current.GetInt64(TemplateMinorRevision) ?? 0) + 1;
+                }
+
                 return await SetAttributesAsync(t, guid, ops, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.AccountState:
                 var action = Enum.Parse<AccountAction>(record.Details["action"]!.GetValue<string>());
@@ -476,15 +542,24 @@ public sealed partial class EditEngine
 
                 return await AccountStateAsync(t, guid, AccountAction.RestoreExpiration, null, TypedValue.Decode(record.Before["accountExpires"]) as long?, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GroupMembership:
-                return await MembershipAsync(t, guid, ReadRefs(record.Details["removed"]), ReadRefs(record.Details["added"]), dryRun, ct).ConfigureAwait(false);
+                return await MembershipAsync(t, guid, await CurrentRefsAsync(t.Server, ReadRefs(record.Details["removed"]), ct).ConfigureAwait(false),
+                    await CurrentRefsAsync(t.Server, ReadRefs(record.Details["added"]), ct).ConfigureAwait(false), dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.Move:
-                return await MoveAsync(t, guid, record.Details["fromParent"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
+                // Back to the parent the object came from, found by its GUID: the parent may have been renamed or moved since.
+                var fromParent = record.Details["fromParent"]!.GetValue<string>();
+                if (Guid.TryParse(record.Details["fromParentGuid"]?.GetValue<string>(), out var parentGuid) && await TryDnAsync(t.Server, parentGuid, ct).ConfigureAwait(false) is { } parentDn)
+                {
+                    fromParent = parentDn;
+                }
+
+                return await MoveAsync(t, guid, fromParent, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.Rename:
                 return await RenameAsync(t, guid, record.Details["fromName"]!.GetValue<string>(), dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.Delete:
                 var order = new List<Guid> { guid };
                 order.AddRange(((record.Details["descendants"] as JsonArray) ?? []).Select(n => Guid.Parse(n!.GetValue<string>())));
-                return await RestoreAsync(t, order, null, null, dryRun, ct, protect: record.Details["unprotected"]?.GetValue<bool>() == true).ConfigureAwait(false);
+                return await RestoreAsync(t, order, null, null, dryRun, ct, protect: record.Details["unprotected"]?.GetValue<bool>() == true,
+                    partition: record.Details["partition"]?.GetValue<string>() ?? NamingContextOf(record.TargetDn)).ConfigureAwait(false);
             case ChangeOperations.AclChange:
                 return await RollbackAclAsync(t, record, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.GpoCreate:
@@ -576,6 +651,19 @@ public sealed partial class EditEngine
                 {
                     problems.Add($"the object is now {dn}, not {record.TargetDn}");
                 }
+                else if (record.Operation == ChangeOperations.Restore && (record.Details["restored"] as JsonArray)?.Count > 1)
+                {
+                    // Rolling back a restore of a subtree deletes the subtree: objects created below it after the restore would go too.
+                    var restoredGuids = ((JsonArray)record.Details["restored"]!).Select(n => n!.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var below = await _ad.RunAsync(
+                        AdCommand.Create(AdCmdlets.GetADObject).With("SearchBase", dn).With("SearchScope", "Subtree").With("LDAPFilter", "(objectClass=*)").With("Server", server),
+                        ct).ConfigureAwait(false);
+                    var created = below.Where(r => r.GetGuid("ObjectGUID") is { } g && !restoredGuids.Contains(g.ToString())).Select(r => r.GetString("DistinguishedName")).ToList();
+                    if (created.Count > 0)
+                    {
+                        problems.Add($"{created.Count} object(s) were created below it after the restore and would be deleted too: {string.Join("; ", created.Take(5))}");
+                    }
+                }
 
                 break;
             case ChangeOperations.SetAttributes:
@@ -595,8 +683,10 @@ public sealed partial class EditEngine
                 break;
             case ChangeOperations.GroupMembership:
                 var (_, members) = await MembersAsync(server, guid, ct).ConfigureAwait(false);
-                problems.AddRange(ReadRefs(record.Details["added"]).Where(m => !members.Contains(m.DnInGroup)).Select(m => $"{m.Identity} is no longer a member"));
-                problems.AddRange(ReadRefs(record.Details["removed"]).Where(m => members.Contains(m.DnInGroup)).Select(m => $"{m.Identity} is a member again"));
+                var added = await CurrentRefsAsync(server, ReadRefs(record.Details["added"]), ct).ConfigureAwait(false);
+                var removed = await CurrentRefsAsync(server, ReadRefs(record.Details["removed"]), ct).ConfigureAwait(false);
+                problems.AddRange(added.Where(m => !members.Contains(m.DnInGroup)).Select(m => $"{m.Identity} is no longer a member"));
+                problems.AddRange(removed.Where(m => members.Contains(m.DnInGroup)).Select(m => $"{m.Identity} is a member again"));
                 break;
             case ChangeOperations.GpoCreate:
             case ChangeOperations.GpoUndelete:
@@ -626,7 +716,7 @@ public sealed partial class EditEngine
                 problems.AddRange(await CheckCaAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.Delete:
-                var state = await DeletedStateAsync(server, guid, ct).ConfigureAwait(false);
+                var state = await DeletedStateAsync(server, guid, ct, record.Details["partition"]?.GetValue<string>() ?? NamingContextOf(record.TargetDn)).ConfigureAwait(false);
                 if (state is null)
                 {
                     problems.Add("the object is not in the Deleted Objects container (it may have been restored or purged)");
@@ -642,17 +732,63 @@ public sealed partial class EditEngine
         return problems;
     }
 
-    private async Task<T> Serialized<T>(Func<Task<T>> body, CancellationToken ct)
+    /// <summary>
+    /// Runs one edit under the edit gate. Cancellation is honoured only while waiting for the gate: once an edit runs, its reads, writes and record
+    /// are not cancelled halfway (the body gets <see cref="CancellationToken.None"/>). Re-entrant: a rollback runs its inverse inside its own gate.
+    /// If the edit fails after it has sent a write and before it saved a record, an Incomplete record lists the writes (PLAN §2 #27 C).
+    /// </summary>
+    private async Task<T> Serialized<T>(EditTarget t, Func<CancellationToken, Task<T>> body, CancellationToken ct)
     {
+        if (EditScope.Current is not null)
+        {
+            return await body(CancellationToken.None).ConfigureAwait(false);
+        }
+
         await _gate.WaitAsync(ct).ConfigureAwait(false);
+        var scope = EditScope.Begin();
         try
         {
-            return await body().ConfigureAwait(false);
+            return await body(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!scope.Recorded && scope.Writes.Count > 0)
+        {
+            throw RecordIncomplete(t, scope, ex);
         }
         finally
         {
+            EditScope.End(scope);
             _gate.Release();
         }
+    }
+
+    /// <summary>Records an edit that failed after it had started writing, and returns the error to raise (with the record's ID in its message).</summary>
+    private Exception RecordIncomplete(EditTarget t, EditScope scope, Exception ex)
+    {
+        var writes = scope.Writes;
+        string note;
+        try
+        {
+            var details = new JsonObject
+            {
+                ["error"] = ex.Message,
+                ["writes"] = new JsonArray(writes.Select(w => (JsonNode?)JsonValue.Create(w)).ToArray()),
+                ["rollbackOf"] = t.RollbackOf,
+            };
+            var record = Save(t with { RollbackOf = null }, ChangeOperations.Incomplete, Guid.Empty, writes[0], null, [], [], details, false,
+                "The edit failed after it had started writing; the outcome of the commands in details.writes is uncertain. Check the objects and correct them by hand.");
+            note = $" The edit had already sent {writes.Count} write command(s); their outcome is uncertain and they were recorded as change {record.ChangeId}.";
+        }
+        catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException)
+        {
+            note = $" The edit had already sent {writes.Count} write command(s) ({string.Join("; ", writes)}); their outcome is uncertain, and the record could not be saved: {saveError.Message}";
+        }
+
+        return ex switch
+        {
+            AdCommandException a => new AdCommandException(a.Kind, a.Command, a.Message + note, a),
+            ArgumentException => new ArgumentException(ex.Message + note, ex),
+            _ => new AdCommandException(AdErrorKind.Other, "edit", ex.Message + note, ex),
+        };
     }
 
     private ChangeRecord Save(EditTarget t, string operation, Guid guid, string dn, string? objectClass, JsonObject before, JsonObject after, JsonObject details, bool reversible, string? reason)
@@ -679,6 +815,11 @@ public sealed partial class EditEngine
             Session = Session,
         };
         _store.Save(record);
+        if (EditScope.Current is { } scope)
+        {
+            scope.Recorded = true;
+        }
+
         if (t.RollbackOf is not null)
         {
             _store.MarkRolledBack(t.RollbackOf, record.ChangeId);
@@ -695,7 +836,9 @@ public sealed partial class EditEngine
             command.Typed();
         }
 
-        return (await _ad.RunAsync(command, ct).ConfigureAwait(false)).Single();
+        var rows = await _ad.RunAsync(command, ct).ConfigureAwait(false);
+        return rows.Count == 1 ? rows[0]
+            : throw new AdCommandException(rows.Count == 0 ? AdErrorKind.NotFound : AdErrorKind.Other, AdCmdlets.GetADObject, $"Object {guid} was found {rows.Count} times on {server}.");
     }
 
     private async Task<JsonObject> SnapshotAsync(string server, Guid guid, IReadOnlyCollection<string> attributes, CancellationToken ct)
@@ -728,16 +871,36 @@ public sealed partial class EditEngine
         }
     }
 
-    private async Task<AdRecord?> DeletedStateAsync(string server, Guid guid, CancellationToken ct)
+    /// <param name="partition">Naming context to search (deleted objects stay in their partition's Deleted Objects container); null: the domain partition.</param>
+    private async Task<AdRecord?> DeletedStateAsync(string server, Guid guid, CancellationToken ct, string? partition = null)
     {
         var rows = await _ad.RunAsync(
             AdCommand.Create(AdCmdlets.GetADObject)
                 .Switch("IncludeDeletedObjects")
+                .With("SearchBase", partition)
                 .With("LDAPFilter", $"(&(objectGUID={LdapFilter.EscapeBytes(guid.ToByteArray())})(isDeleted=TRUE))")
                 .With("Properties", new[] { "isRecycled", "msDS-LastKnownRDN", "lastKnownParent" })
                 .With("Server", server),
             ct).ConfigureAwait(false);
         return rows.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The naming context of an object outside the domain partition (Configuration, or a DNS application partition), so its deleted state is searched
+    /// there; null for the domain partition.
+    /// </summary>
+    internal static string? NamingContextOf(string dn)
+    {
+        foreach (var marker in new[] { ",DC=DomainDnsZones,", ",DC=ForestDnsZones,", ",CN=Configuration," })
+        {
+            var at = dn.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at >= 0)
+            {
+                return dn[(at + 1)..];
+            }
+        }
+
+        return null;
     }
 
     private async Task<(string Dn, HashSet<string> Members)> MembersAsync(string server, Guid groupGuid, CancellationToken ct)
@@ -753,8 +916,9 @@ public sealed partial class EditEngine
             var rows = await _ad.RunAsync(AdCommand.Create(AdCmdlets.GetADOptionalFeature).With("Identity", "Recycle Bin Feature").With("Server", server), ct).ConfigureAwait(false);
             return rows.Count == 1 && rows[0].GetStrings("EnabledScopes").Count > 0;
         }
-        catch (AdCommandException)
+        catch (AdCommandException ex) when (ex.Kind == AdErrorKind.NotFound)
         {
+            // Any other error is raised: treating it as "disabled" would record a delete as irreversible that could be restored.
             return false;
         }
     }
@@ -842,6 +1006,28 @@ public sealed partial class EditEngine
         ["sid"] = m.Sid,
         ["guid"] = m.Guid.ToString(),
     }).ToArray());
+
+    /// <summary>
+    /// Members as they are now: a member of this forest is found again by its GUID, so a member that was moved or renamed since the change still
+    /// matches. Foreign security principals keep their SID-based reference (stable); a member that cannot be found keeps its recorded DN.
+    /// </summary>
+    private async Task<List<MemberRef>> CurrentRefsAsync(string server, IReadOnlyList<MemberRef> refs, CancellationToken ct)
+    {
+        var current = new List<MemberRef>();
+        foreach (var m in refs)
+        {
+            if (m.Guid != Guid.Empty && !m.Value.StartsWith("<SID=", StringComparison.OrdinalIgnoreCase) && await TryDnAsync(server, m.Guid, ct).ConfigureAwait(false) is { } dn)
+            {
+                current.Add(m with { Value = dn, DnInGroup = dn });
+            }
+            else
+            {
+                current.Add(m);
+            }
+        }
+
+        return current;
+    }
 
     private static List<MemberRef> ReadRefs(JsonNode? node) => ((node as JsonArray) ?? []).OfType<JsonObject>().Select(o => new MemberRef(
         o["identity"]?.GetValue<string>() ?? string.Empty,

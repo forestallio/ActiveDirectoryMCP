@@ -289,7 +289,8 @@ public sealed class PkiTests : IDisposable
         await _engine.RollbackAsync(set.ChangeId!, dryRun: false, force: false, TestContext.Current.CancellationToken);
         Assert.Equal(730, TemplatePeriod.Days(template["pKIExpirationPeriod"]));
         Assert.Equal(0, template.GetInt64("msPKI-Enrollment-Flag"));
-        Assert.Equal(1, template.GetInt64("msPKI-Template-Minor-Revision"));
+        // The rollback raises the minor revision again (2 -> 3), so CAs and clients reload the restored settings.
+        Assert.Equal(3, template.GetInt64("msPKI-Template-Minor-Revision"));
     }
 
     [Fact]

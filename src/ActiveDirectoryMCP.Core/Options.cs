@@ -14,7 +14,10 @@ public sealed class ActiveDirectoryMcpOptions
 
     public ServerMode Mode { get; set; } = ServerMode.ReadOnly;
 
-    /// <summary>Optional domain profiles. Empty means the domain of the machine. Not a restriction: any reachable domain can be queried.</summary>
+    /// <summary>
+    /// Optional domain profiles. Empty means the domain of the machine. Tools reach these, the domains of the default domain's forest and the domains
+    /// of its trusts (PLAN §2 #27 A).
+    /// </summary>
     public List<DomainProfile> Domains { get; set; } = [];
 
     public LimitOptions Limits { get; set; } = new();
@@ -49,7 +52,11 @@ public sealed class LimitOptions
     /// <summary>Items returned per call; the rest is available through a cursor.</summary>
     public int DefaultPageSize { get; set; } = 50;
 
+    /// <summary>Limit for one read command (and for one CA or LDAP security-descriptor call). A command that does not stop is abandoned.</summary>
     public int CommandTimeoutSeconds { get; set; } = 60;
+
+    /// <summary>Limit for one write command; a recursive delete or a GPO restore can take longer than a read.</summary>
+    public int WriteTimeoutSeconds { get; set; } = 300;
 }
 
 public sealed class AuditOptions

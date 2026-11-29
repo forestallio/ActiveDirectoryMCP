@@ -47,7 +47,7 @@ public sealed partial class EditEngine
     private string GpoBackupFolder => Path.Combine(_store.Folder, "gpo-backups");
 
     public Task<EditResult> CreateGpoAsync(EditTarget t, string name, string? comment, string? starterGpo, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             if (await GpoLookup.TryGetAsync(_ad, t.Domain, t.Server, name, ct).ConfigureAwait(false) is { } existing)
             {
@@ -69,7 +69,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> DeleteGpoAsync(EditTarget t, Guid id, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var gpcDn = GpoLookup.GpcDn(t.Domain, id);
             var before = await GpoSnapshotAsync(t, id, ct).ConfigureAwait(false);
@@ -115,7 +115,7 @@ public sealed partial class EditEngine
 
     /// <summary>Inverse of a GPO delete: groupPolicyContainer from the Recycle Bin, then Restore-GPO from the backup (SYSVOL, settings, permissions, same GUID), then the links.</summary>
     private Task<EditResult> UndeleteGpoAsync(EditTarget t, ChangeRecord deleted, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var id = deleted.TargetGuid;
             var d = deleted.Details;
@@ -138,21 +138,36 @@ public sealed partial class EditEngine
             }
 
             await _ad.RunAsync(Gp(AdCmdlets.RestoreGPO, t).With("BackupId", backupId).With("Path", backupPath).Writes(), ct).ConfigureAwait(false);
+
+            // The GPO is back from here on: a link that cannot be made is reported, not thrown, so the record is still written.
+            var linked = new List<GpoLinkInfo>();
+            var failed = new List<string>();
             foreach (var link in links)
             {
-                await LinkAsync(t, id, link, ct).ConfigureAwait(false);
+                try
+                {
+                    // The OU (or domain) is found by its GUID: it may have been renamed or moved since the delete.
+                    var current = link.TargetGuid != Guid.Empty && await TryDnAsync(t.Server, link.TargetGuid, ct).ConfigureAwait(false) is { } dn ? link with { Target = dn } : link;
+                    await LinkAsync(t, id, current, ct).ConfigureAwait(false);
+                    linked.Add(current);
+                }
+                catch (AdCommandException ex)
+                {
+                    failed.Add($"{link.Target}: {ex.Message}");
+                }
             }
 
             var after = await GpoSnapshotAsync(t, id, ct).ConfigureAwait(false);
-            var details = new JsonObject { ["name"] = name, ["backupId"] = backupId.ToString(), ["links"] = LinksJson(links) };
+            var details = new JsonObject { ["name"] = name, ["backupId"] = backupId.ToString(), ["links"] = LinksJson(linked) };
             var record = Save(t, ChangeOperations.GpoUndelete, id, GpoLookup.GpcDn(t.Domain, id), "groupPolicyContainer", before, after, details, true, null);
             return new EditResult(record.ChangeId, false, ChangeOperations.GpoUndelete, Label(name, id), id, Display(before), Display(after), true,
-                $"Restored with the same GUID and linked again to {links.Count} target(s).", t.Server, null);
+                $"Restored with the same GUID and linked again to {linked.Count} of {links.Count} target(s)."
+                + (failed.Count == 0 ? string.Empty : $" Not linked: {string.Join("; ", failed)}"), t.Server, null);
         }, ct);
 
     /// <summary>Renames the GPO and/or sets its status; recorded as a change of the groupPolicyContainer's displayName and flags.</summary>
     public Task<EditResult> SetGpoAsync(EditTarget t, Guid id, string? newName, GpoStatusOption? status, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             if (string.IsNullOrWhiteSpace(newName) && status is null)
             {
@@ -195,7 +210,7 @@ public sealed partial class EditEngine
 
     /// <summary>Links, updates or unlinks a GPO on an OU or domain; recorded as a change of the target's gPLink attribute.</summary>
     public Task<EditResult> SetGpoLinkAsync(EditTarget t, Guid id, string targetDn, GpoLinkAction action, bool? enabled, bool? enforced, int? order, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var (somGuid, somDn, somClass) = await SomAsync(t, targetDn, ct).ConfigureAwait(false);
             var gpo = await GpoLookup.GetAsync(_ad, t.Domain, t.Server, id.ToString(), ct).ConfigureAwait(false);
@@ -248,7 +263,7 @@ public sealed partial class EditEngine
 
     /// <summary>Blocks or unblocks inheritance on an OU or domain; recorded as a change of the target's gPOptions attribute.</summary>
     public Task<EditResult> SetGpoInheritanceAsync(EditTarget t, string targetDn, bool blocked, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var (somGuid, somDn, somClass) = await SomAsync(t, targetDn, ct).ConfigureAwait(false);
             var before = await SnapshotAsync(t.Server, somGuid, ["gPOptions"], ct).ConfigureAwait(false);
@@ -266,7 +281,7 @@ public sealed partial class EditEngine
 
     /// <summary>Sets one trustee's permission level on a GPO (Set-GPPermission -Replace; None removes the trustee).</summary>
     public Task<EditResult> SetGpoPermissionAsync(EditTarget t, Guid id, string trustee, string trusteeType, string permission, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var name = await GpoNameAsync(t, id, ct).ConfigureAwait(false);
             var before = await PermissionSnapshotAsync(t, id, trustee, trusteeType, ct).ConfigureAwait(false);
@@ -305,7 +320,7 @@ public sealed partial class EditEngine
 
     /// <summary>Sets, disables or removes one registry-based policy value in a GPO.</summary>
     public Task<EditResult> SetGpoRegistryValueAsync(EditTarget t, Guid id, string key, string valueName, GpoRegistryAction action, string? type, object? value, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var normalizedKey = NormalizeRegistryKey(key);
             if (action == GpoRegistryAction.Set && (type is null || value is null))
@@ -357,11 +372,11 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<GpoBackupResult> BackupGpoAsync(EditTarget t, Guid id, string? comment, CancellationToken ct) =>
-        Serialized(() => BackupCoreAsync(t, id, string.IsNullOrWhiteSpace(comment) ? "ActiveDirectoryMCP" : comment, ct), ct);
+        Serialized(t, ct => BackupCoreAsync(t, id, string.IsNullOrWhiteSpace(comment) ? "ActiveDirectoryMCP" : comment, ct), ct);
 
     /// <summary>Restores an existing GPO from a backup (Restore-GPO). The current state is backed up first, so the restore can be rolled back.</summary>
     public Task<EditResult> RestoreGpoAsync(EditTarget t, Guid id, Guid backupId, string? path, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var folder = string.IsNullOrWhiteSpace(path) ? GpoBackupFolder : path;
             var backupGpo = BackupGpoId(folder, backupId);
@@ -513,6 +528,19 @@ public sealed partial class EditEngine
                     Compare(record.After, now, "type", problems);
                     Compare(record.After, now, "value", problems);
                 }
+                else if (record.Operation is ChangeOperations.GpoRestore or ChangeOperations.GpoUndelete)
+                {
+                    // Rolling these back replaces the whole GPO from a backup. GPO versions only grow, so a version that moved since the change means
+                    // settings were changed later: refused unless every later change of this GPO recorded here was itself rolled back.
+                    var now = await GpoSnapshotAsync(t, id, ct).ConfigureAwait(false);
+                    var moved = new[] { "userVersion", "computerVersion" }
+                        .Where(k => !string.Equals(TypedValue.Canonical(record.After[k]), TypedValue.Canonical(now[k]), StringComparison.Ordinal)).ToList();
+                    if (moved.Count > 0 && !LaterChangesUndone(record))
+                    {
+                        problems.Add($"the GPO's settings changed after this change ({string.Join(", ", moved.Select(k => $"{k} {TypedValue.Canonical(record.After[k])} -> {TypedValue.Canonical(now[k])}"))}); "
+                            + "rolling back would overwrite them");
+                    }
+                }
 
                 break;
             case ChangeOperations.GpoDelete:
@@ -536,6 +564,14 @@ public sealed partial class EditEngine
         }
 
         return problems;
+    }
+
+    /// <summary>True when this store recorded later changes of the same object and every one of them is rolled back (or is the rollback of one of them).</summary>
+    private bool LaterChangesUndone(ChangeRecord record)
+    {
+        var later = _store.List().Where(r => r.TargetGuid == record.TargetGuid && r.Timestamp >= record.Timestamp && r.ChangeId != record.ChangeId).ToList();
+        var ids = later.Select(r => r.ChangeId).ToHashSet(StringComparer.Ordinal);
+        return later.Count > 0 && later.All(r => IsRolledBack(r, _store.Get) || (r.RollbackOf is { } of && ids.Contains(of)));
     }
 
     private static void Compare(JsonObject expected, JsonObject now, string key, List<string> problems)

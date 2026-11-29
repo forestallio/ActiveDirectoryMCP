@@ -63,7 +63,7 @@ public sealed class CaTools
         var policyNode = policy is null ? null : "PolicyModules\\" + policy;
         var settings = new AdRecord
         {
-            ["caType"] = CaNames.CaType(Convert.ToInt64(await _ca.GetCaPropertyAsync(c.Config, 0xA, 0, 1, cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture)),
+            ["caType"] = await _ca.GetCaPropertyAsync(c.Config, 0xA, 0, 1, cancellationToken).ConfigureAwait(false) is { } caType ? CaNames.CaType(Convert.ToInt64(caType, CultureInfo.InvariantCulture)) : null,
             ["policyModule"] = policy,
         };
         if (policyNode is not null)

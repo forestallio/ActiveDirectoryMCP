@@ -41,7 +41,7 @@ public enum RegistryValueType
 [McpServerToolType]
 public sealed class GpoEditTools
 {
-    private const string DomainText = "DNS name of the domain. Default: the configured default domain or the computer's domain.";
+    private const string DomainText = "DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain.";
     private const string DryRunText = "true: only validate and show the current and intended state; nothing is written and nothing is recorded.";
     private const string GpoText = "GPO display name or GUID.";
     private const string TargetText = "Distinguished name of the OU or of the domain, for example OU=Workstations,DC=corp,DC=example.";

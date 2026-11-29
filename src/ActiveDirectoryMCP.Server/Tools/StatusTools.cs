@@ -15,7 +15,7 @@ public sealed record LapsPasswordResult(string Computer, IReadOnlyList<AdRecord>
 [McpServerToolType]
 public sealed class StatusTools
 {
-    private const string DomainText = "DNS name of the domain. Default: the configured default domain or the computer's domain.";
+    private const string DomainText = "DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain.";
     private readonly AdContext _ad;
 
     public StatusTools(AdContext ad) => _ad = ad;

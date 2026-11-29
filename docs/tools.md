@@ -72,7 +72,7 @@ Gets one user account (Get-ADUser) with account state (Enabled, LockedOut, passw
 |---|---|---|---|---|
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `attributes` | string[] |  |  | Extra attributes to return besides the default set. Use ["*"] for all attributes. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `object`, `domain`, `server`.
 
@@ -86,7 +86,7 @@ Gets one computer account (Get-ADComputer) with operating system, DNS host name,
 |---|---|---|---|---|
 | `identity` | string | yes |  | sAMAccountName (with or without the trailing $), name, distinguished name, SID or objectGUID. |
 | `attributes` | string[] |  |  | Extra attributes to return besides the default set. Use ["*"] for all attributes. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `object`, `domain`, `server`.
 
@@ -100,7 +100,7 @@ Gets one group (Get-ADGroup) with scope, category, manager and the groups it bel
 |---|---|---|---|---|
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `attributes` | string[] |  |  | Extra attributes to return besides the default set. Use ["*"] for all attributes. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `object`, `domain`, `server`.
 
@@ -145,7 +145,7 @@ Returns the domain (functional level, FSMO roles, SID), its forest (domains, glo
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `domain`, `forest`, `domainControllers`, `trusts`, `recycleBinEnabled`, `server`.
 
@@ -158,7 +158,7 @@ Returns the default domain password policy, the fine-grained password policies (
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `user` | string |  |  | Optional user (sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID) to get the resultant policy for. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `defaultPolicy`, `fineGrainedPolicies`, `resultantFor`, `resultantPolicy`, `note`, `server`.
 
@@ -173,7 +173,7 @@ Returns the organizational units below a root (default: the domain root) in tree
 | `root` | string |  |  | Distinguished name or name of the OU to start from. Default: the domain root. |
 | `depth` | integer |  | `3` | How many levels below the root to return (1-20, default 3). |
 | `includeObjectCounts` | boolean |  | `false` | Count the objects directly in each OU (one extra query per OU, at most 200 OUs). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `nodes`, `truncated`, `note`, `server`.
 
@@ -189,7 +189,7 @@ Returns the owner and the DACL of an object (nTSecurityDescriptor) as entries wi
 | `includeInherited` | boolean |  | `true` | Include inherited entries. |
 | `resolveNames` | boolean |  | `true` | Resolve SIDs to account names and schema GUIDs to names. Slower on first use. |
 | `includeAudit` | boolean |  | `false` | Also return the audit entries (SACL). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `distinguishedName`, `ownerSid`, `owner`, `groupSid`, `group`, `daclProtected`, `aceCount`, `aces`, `saclProtected`, `auditAces`, `sddl`, `server`.
 
@@ -204,7 +204,7 @@ Returns replication metadata of an object (Get-ADReplicationAttributeMetadata): 
 | `identity` | string | yes |  | Any object: sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `attributes` | string[] |  |  | Only these attributes (LDAP display names). Default: all. |
 | `includeLinkedValues` | boolean |  | `false` | Include per-value metadata of linked attributes such as member. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `pageSize` | integer |  |  | Items per page (default 50). |
 | `cursor` | string |  |  | nextCursor from a previous call. When set, the other parameters are ignored. |
 
@@ -218,7 +218,7 @@ Lists the Group Policy Objects of a domain (Get-GPO -All) with status, owner, ve
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `pageSize` | integer |  |  | Items per page (default 50). |
 | `cursor` | string |  |  | nextCursor from a previous call. When set, the other parameters are ignored. |
 
@@ -234,7 +234,7 @@ Returns the settings report of one Group Policy Object (Get-GPOReport), XML by d
 |---|---|---|---|---|
 | `gpo` | string | yes |  | GPO display name or GUID. |
 | `reportType` | `Xml` \| `Html` |  | `Xml` | Report format. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `gpo`, `reportType`, `report`, `server`.
 
@@ -247,7 +247,7 @@ Returns one GPO (Get-GPO) with its status, user and computer versions and WMI fi
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `gpo` | string | yes |  | GPO display name or GUID. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `gpo`, `links`, `permissions`, `domain`, `server`.
 
@@ -260,7 +260,7 @@ Returns the Group Policy inheritance of an OU or domain (Get-GPInheritance): whe
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `target` | string | yes |  | Distinguished name of the OU or of the domain, for example OU=Workstations,DC=corp,DC=example. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `target`, `blocked`, `links`, `inheritedLinks`, `server`.
 
@@ -275,7 +275,7 @@ Returns registry-based policy settings (Administrative Templates) configured in 
 | `gpo` | string | yes |  | GPO display name or GUID. |
 | `key` | string | yes |  | Registry key, for example HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\AU. |
 | `valueName` | string |  |  | Value name. Default: every value directly under the key. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `gpo`, `gpoId`, `key`, `values`, `server`, `note`.
 
@@ -288,7 +288,7 @@ Returns the inbound replication partners of every domain controller in a domain 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `allPartitions` | boolean |  | `false` | Include every partition (configuration, schema, DNS zones), not only the domain partition. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `domain`, `partners`, `failures`, `server`, `note`.
 
@@ -301,7 +301,7 @@ Reads lastLogon, badPwdCount, badPasswordTime and logonCount of a user or comput
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `target`, `domainControllers`, `lastLogon`, `lastLogonDc`, `lastLogonTimestamp`, `note`.
 
@@ -315,7 +315,7 @@ Returns the local administrator password that Windows LAPS (or legacy Microsoft 
 |---|---|---|---|---|
 | `identity` | string | yes |  | Computer: name, sAMAccountName (with $), distinguished name, SID or objectGUID. |
 | `includeHistory` | boolean |  | `false` | Also return the password history (Windows LAPS encrypted passwords only). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `computer`, `passwords`, `server`, `note`.
 
@@ -327,8 +327,8 @@ Lists the zones of a DNS server (Get-DnsServerZone): type (Primary, Secondary, S
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 
 Result fields: `server`, `zones`, `note`.
 
@@ -343,8 +343,8 @@ Returns the resource records of a zone (Get-DnsServerResourceRecord), or only th
 | `zone` | string | yes |  | Zone name, for example corp.example or 10.in-addr.arpa. |
 | `name` | string |  |  | Record name relative to the zone ('@' for the zone itself) or a full name in the zone. Default: every name. |
 | `type` | string |  |  | Record type, for example A, AAAA, CNAME, MX, NS, PTR, SRV, SOA or TXT. Default: every type. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `pageSize` | integer |  |  | Items per page (default 50). |
 | `cursor` | string |  |  | nextCursor from a previous call. When set, the other parameters are ignored. |
 
@@ -361,8 +361,8 @@ Searches the records of every primary and secondary zone of a DNS server (or of 
 | `text` | string | yes |  | Text to look for in the record's full name or data. |
 | `type` | string |  |  | Record type to limit the search to. Default: every type. |
 | `zone` | string |  |  | Zone to limit the search to. Default: every zone. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `pageSize` | integer |  |  | Items per page (default 50). |
 | `cursor` | string |  |  | nextCursor from a previous call. When set, the other parameters are ignored. |
 
@@ -485,7 +485,7 @@ Creates a user account (New-ADUser). Without a password the account is created d
 | `enabled` | boolean |  |  | Enable the account. Default: enabled when a password is set, otherwise disabled. |
 | `changePasswordAtLogon` | boolean |  | `false` | Require a password change at next logon. |
 | `otherAttributes` | object |  |  | Other attributes: LDAP display name -> value or array of values (string, number, boolean or {"base64": "..."}). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -505,7 +505,7 @@ Creates a group (New-ADGroup). The change is recorded with its before and after 
 | `samAccountName` | string |  |  | sAMAccountName. Default: name. |
 | `description` | string |  |  | Description. |
 | `otherAttributes` | object |  |  | Other attributes: LDAP display name -> value or array of values. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -522,7 +522,7 @@ Creates an organizational unit (New-ADOrganizationalUnit). The change is recorde
 | `path` | string |  |  | Distinguished name of the parent OU or domain. Default: the domain root. |
 | `description` | string |  |  | Description. |
 | `protectedFromAccidentalDeletion` | boolean |  | `true` | Protect the OU from accidental deletion (the Active Directory default). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -540,7 +540,7 @@ Changes attributes of any object (Set-ADObject): replace, add or remove values, 
 | `add` | object |  |  | Values to add to multi-valued attributes: name -> value or array. |
 | `remove` | object |  |  | Values to remove from multi-valued attributes: name -> value or array. |
 | `clear` | string[] |  |  | Attributes to clear (remove all values). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -556,7 +556,7 @@ Enables, disables or unlocks a user or computer account, or sets or clears its e
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `action` | `Enable` \| `Disable` \| `Unlock` \| `SetExpiration` \| `ClearExpiration` | yes |  | Action to perform. |
 | `expiration` | string |  |  | Expiration date and time (ISO 8601) for SetExpiration. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -573,7 +573,7 @@ Resets the password of a user or computer account (Set-ADAccountPassword -Reset)
 | `newPassword` | string |  |  | New password. Default: a random password, returned in the result. |
 | `changePasswordAtLogon` | boolean |  | `false` | Require a password change at next logon (users only). |
 | `unlock` | boolean |  | `false` | Also unlock the account. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -590,7 +590,7 @@ Adds members to and removes members from a group (writes the group's member attr
 | `add` | string[] |  |  | Members to add (sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID.) |
 | `remove` | string[] |  |  | Members to remove (sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID.) |
 | `memberDomain` | string |  |  | DNS name of the domain the members are in. Default: the group's domain. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -605,7 +605,7 @@ Moves an object to another OU or container in the same domain (Move-ADObject). O
 |---|---|---|---|---|
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `targetPath` | string | yes |  | Distinguished name of the destination OU or container. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -620,7 +620,7 @@ Renames an object (Rename-ADObject changes its name/CN; sAMAccountName and userP
 |---|---|---|---|---|
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `newName` | string | yes |  | New name (CN or OU name). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -636,7 +636,7 @@ Deletes an object (Remove-ADObject). Containers with children need recursive=tru
 | `identity` | string | yes |  | sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID. |
 | `recursive` | boolean |  | `false` | Also delete every object below it. |
 | `removeProtection` | boolean |  | `false` | Remove the object's protection from accidental deletion first. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -652,7 +652,7 @@ Restores a deleted object from the AD Recycle Bin (Restore-ADObject), to its las
 | `identity` | string | yes |  | objectGUID of the deleted object, or its last known name or sAMAccountName. |
 | `newName` | string |  |  | New name for the restored object. |
 | `targetPath` | string |  |  | Distinguished name of the OU or container to restore into. Default: the last known parent. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -670,7 +670,7 @@ Creates an object of any class (New-ADObject), for example a contact, a subnet (
 | `path` | string | yes |  | Distinguished name of the parent container or OU. |
 | `attributes` | object |  |  | Attributes: LDAP display name -> value or array of values (string, number, boolean or {"base64": "..."}). |
 | `protectedFromAccidentalDeletion` | boolean |  | `false` | Protect the object from accidental deletion. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -691,7 +691,7 @@ Creates (pre-stages) a computer account (New-ADComputer), for example before a m
 | `enabled` | boolean |  | `true` | Account enabled. |
 | `managedBy` | string |  |  | User or group that manages the computer (sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID.) |
 | `otherAttributes` | object |  |  | Other attributes: LDAP display name -> value or array of values. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -711,7 +711,7 @@ Creates a group managed service account (gMSA, New-ADServiceAccount). The forest
 | `path` | string |  |  | Distinguished name of the OU or container. Default: the Managed Service Accounts container. |
 | `description` | string |  |  | Description. |
 | `managedPasswordIntervalInDays` | integer |  |  | Password change interval in days (can only be set at creation). Default: 30. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -738,7 +738,7 @@ Creates a fine-grained password policy (New-ADFineGrainedPasswordPolicy) and app
 | `lockoutObservationWindowMinutes` | number |  |  | Window in minutes after which the failed logon count resets. |
 | `description` | string |  |  | Description. |
 | `protectedFromAccidentalDeletion` | boolean |  | `false` | Protect the policy from accidental deletion. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -754,7 +754,7 @@ Creates a Group Policy Object (New-GPO), optionally from a starter GPO. The new 
 | `name` | string | yes |  | Display name of the new GPO. |
 | `comment` | string |  |  | Comment (description) of the GPO. |
 | `starterGpo` | string |  |  | Name of a starter GPO to copy the settings from. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -768,7 +768,7 @@ Deletes a GPO and its links in the domain (Remove-GPO). A backup is taken first 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `gpo` | string | yes |  | GPO display name or GUID. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -784,7 +784,7 @@ Renames a GPO (Rename-GPO) and/or sets its status: all settings enabled, user se
 | `gpo` | string | yes |  | GPO display name or GUID. |
 | `newName` | string |  |  | New display name. |
 | `status` | `AllSettingsEnabled` \| `UserSettingsDisabled` \| `ComputerSettingsDisabled` \| `AllSettingsDisabled` |  |  | New status. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -803,7 +803,7 @@ Links a GPO to an OU or the domain (New-GPLink), changes a link (Set-GPLink: ena
 | `enabled` | boolean |  |  | Link enabled. Default for a new link: true. |
 | `enforced` | boolean |  |  | Link enforced (no override by lower links or blocked inheritance). Default for a new link: false. |
 | `order` | integer |  |  | Link order on the target (1 = highest precedence). Default for a new link: last. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -818,7 +818,7 @@ Blocks or unblocks Group Policy inheritance on an OU or the domain (Set-GPInheri
 |---|---|---|---|---|
 | `target` | string | yes |  | Distinguished name of the OU or of the domain, for example OU=Workstations,DC=corp,DC=example. |
 | `blocked` | boolean | yes |  | true: block inheritance; false: inherit again. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -835,7 +835,7 @@ Sets the permission level of one user, group or computer on a GPO (Set-GPPermiss
 | `trustee` | string | yes |  | Name of the user, group or computer as Set-GPPermission accepts it, for example 'Authenticated Users', 'HR-Laptops' or 'PC01'. |
 | `trusteeType` | `User` \| `Group` \| `Computer` | yes |  | Kind of trustee. |
 | `permission` | `None` \| `GpoRead` \| `GpoApply` \| `GpoEdit` \| `GpoEditDeleteModifySecurity` | yes |  | Permission level to set. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -854,7 +854,7 @@ Changes one registry-based policy setting (Administrative Templates) in a GPO: S
 | `action` | `Set` \| `Disable` \| `Remove` |  | `Set` | Set, Disable or Remove. |
 | `type` | `String` \| `ExpandString` \| `DWord` \| `QWord` \| `MultiString` \| `Binary` |  |  | Value type, required for Set. |
 | `value` | any |  |  | Value for Set: string, number, array of strings (MultiString) or {"base64": "..."} (Binary). |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -869,7 +869,7 @@ Backs up a GPO (Backup-GPO) to the server's backup folder (next to the change lo
 |---|---|---|---|---|
 | `gpo` | string | yes |  | GPO display name or GUID. |
 | `comment` | string |  |  | Comment stored with the backup. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 
 Result fields: `backupId`, `gpoId`, `displayName`, `backupDirectory`, `creationTime`, `server`.
 
@@ -884,7 +884,7 @@ Restores an existing GPO's settings and permissions from a backup (Restore-GPO);
 | `gpo` | string | yes |  | GPO display name or GUID. |
 | `backupId` | string | yes |  | Backup ID (GUID). |
 | `path` | string |  |  | Folder that holds the backup. Default: the server's backup folder. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended state; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -952,8 +952,8 @@ Adds a static resource record to a zone (Add-DnsServerResourceRecord): A, AAAA, 
 | `port` | integer |  |  | SRV: port. |
 | `text` | string |  |  | TXT: the text. |
 | `ttlSeconds` | integer |  |  | TTL in seconds. Default: the zone's default TTL. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended records; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -977,8 +977,8 @@ Removes the records of one name and type that match the given fields (Remove-Dns
 | `port` | integer |  |  | SRV: port. |
 | `text` | string |  |  | TXT: the text. |
 | `all` | boolean |  | `false` | true: remove every record of this name and type; the data fields are then ignored. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended records; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -1002,8 +1002,8 @@ Makes the given record the only record of its name and type: the other records o
 | `port` | integer |  |  | SRV: port. |
 | `text` | string |  |  | TXT: the text. |
 | `ttlSeconds` | integer |  |  | TTL in seconds. Default: the zone's default TTL. An existing record with the same data keeps its TTL when this is not given. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended records; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -1020,8 +1020,8 @@ Creates an AD-integrated primary zone (Add-DnsServerPrimaryZone): a forward zone
 | `networkId` | string |  |  | Network ID for a reverse lookup zone, for example 10.1.2.0/24 or 2001:db8::/64. Give this or name. |
 | `replicationScope` | `Domain` \| `Forest` \| `Legacy` |  | `Domain` | Replication scope: Domain (every DNS server DC of the domain), Forest (of the forest) or Legacy (every DC of the domain, domain partition). |
 | `dynamicUpdate` | `Secure` \| `NonsecureAndSecure` \| `None` |  | `Secure` | Dynamic updates: Secure (only authenticated clients), NonsecureAndSecure or None. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended records; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.
@@ -1035,8 +1035,8 @@ Deletes a zone with all its records (Remove-DnsServerZone). For an AD-integrated
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `zone` | string | yes |  | Zone name, for example corp.example or 10.in-addr.arpa. |
-| `domain` | string |  |  | DNS name of the domain. Default: the configured default domain or the computer's domain. |
-| `dnsServer` | string |  |  | DNS server to use (a domain controller that runs the DNS Server role). Default: the domain's pinned domain controller. |
+| `domain` | string |  |  | DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain. |
+| `dnsServer` | string |  |  | DNS server to use: a domain controller of the domain (host name or short name) that runs the DNS Server role. Default: the domain's pinned domain controller. |
 | `dryRun` | boolean |  | `false` | true: only validate and show the current and intended records; nothing is written and nothing is recorded. |
 
 Result fields: `changeId`, `dryRun`, `operation`, `target`, `targetGuid`, `before`, `after`, `reversible`, `note`, `server`, `generatedPassword`.

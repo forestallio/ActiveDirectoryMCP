@@ -29,6 +29,9 @@ internal sealed class FakeDnsServer
 
     public bool RecycleBin { get; set; } = true;
 
+    /// <summary>An A record address the server refuses to add (to test a change that stops halfway).</summary>
+    public string? RejectIp { get; set; }
+
     public Zone AddZone(string name)
     {
         var zone = new Zone(name);
@@ -51,6 +54,11 @@ internal sealed class FakeDnsServer
             case AdCmdlets.GetDnsServerResourceRecord:
                 return Records(Find(P("ZoneName")!, command.Name), P("Name"), P("RRType"), command.Name);
             case AdCmdlets.AddDnsServerResourceRecord:
+                if (RejectIp is not null && Equals(command.GetParameter("IPv4Address"), RejectIp))
+                {
+                    throw new AdCommandException(AdErrorKind.Other, command.Name, "Failed to create resource record.");
+                }
+
                 Add(Find(P("ZoneName")!, command.Name), command);
                 return [];
             case AdCmdlets.RemoveDnsServerResourceRecord:
@@ -438,6 +446,22 @@ public sealed class DnsTests : IDisposable
         var current = new List<DnsRecordValue> { A("198.18.0.3", 900), A("198.18.0.9", 3600) };
         var undone = EditEngine.UndoDelta(current, added: [A("198.18.0.3", 900)], removed: [A("198.18.0.1", 120), A("198.18.0.9", 600)]);
         Assert.Equal(["198.18.0.1/120", "198.18.0.9/600"], undone.Select(r => $"{r.Data}/{r.TtlSeconds}").Order(StringComparer.Ordinal).ToList());
+    }
+
+    [Fact]
+    public async Task A_change_that_stops_halfway_is_recorded_and_rolls_back()
+    {
+        await _tools.AddDnsRecord(Zone, "app", DnsRecordType.A, ipAddress: "198.18.0.1", cancellationToken: TestContext.Current.CancellationToken);
+        _dns.RejectIp = "198.18.0.9";
+        var error = await Assert.ThrowsAsync<McpException>(() => _tools.SetDnsRecord(Zone, "app", DnsRecordType.A, ipAddress: "198.18.0.9", cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains("stopped halfway", error.Message);
+        Assert.Empty(_dns.Data(Zone, "app", "A"));
+
+        _dns.RejectIp = null;
+        var partial = _store.List().Single(r => r.Details["error"] is not null);
+        Assert.Equal(ChangeOperations.DnsRecord, partial.Operation);
+        await _engine.RollbackAsync(partial.ChangeId, dryRun: false, force: false, TestContext.Current.CancellationToken);
+        Assert.Equal(["198.18.0.1"], _dns.Data(Zone, "app", "A"));
     }
 
     [Fact]

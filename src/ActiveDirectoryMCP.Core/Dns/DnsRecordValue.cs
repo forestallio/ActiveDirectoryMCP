@@ -90,7 +90,9 @@ public sealed record DnsRecordValue(
             throw new ArgumentException("Give the record data to match (ipAddress, hostName, preference, priority, weight, port or text), or all=true.");
         }
 
-        return (ipAddress is null || string.Equals(IpAddress, Canonical(ipAddress.Trim()), StringComparison.OrdinalIgnoreCase))
+        var ip = ipAddress is null ? null
+            : StrictIPv4(ipAddress)?.ToString() ?? (ipAddress.Contains(':') ? Canonical(ipAddress.Trim()) : throw new ArgumentException($"'{ipAddress}' is not an IP address."));
+        return (ip is null || string.Equals(IpAddress, ip, StringComparison.OrdinalIgnoreCase))
             && (hostName is null || string.Equals(HostName, Fqdn(hostName), StringComparison.Ordinal))
             && (preference is null || Preference == preference)
             && (priority is null || Priority == priority)
@@ -166,9 +168,23 @@ public sealed record DnsRecordValue(
     }
 
     private static string Ip(string value, AddressFamily family) =>
-        IPAddress.TryParse(value, out var ip) && ip.AddressFamily == family
-            ? ip.ToString()
-            : throw new ArgumentException($"'{value}' is not an {(family == AddressFamily.InterNetwork ? "IPv4" : "IPv6")} address.");
+        (family == AddressFamily.InterNetwork ? StrictIPv4(value) : IPAddress.TryParse(value, out var v6) && v6.AddressFamily == family ? v6 : null)?.ToString()
+            ?? throw new ArgumentException($"'{value}' is not an {(family == AddressFamily.InterNetwork ? "IPv4" : "IPv6")} address.");
+
+    /// <summary>
+    /// Four decimal parts of 0-255 without leading zeros. IPAddress.Parse also takes the inet_addr forms, where "010.001.002.003" is 8.1.2.3 (octal)
+    /// and "10.1.5" is 10.1.0.5, which would write or match another address than the one meant.
+    /// </summary>
+    public static IPAddress? StrictIPv4(string value)
+    {
+        var parts = (value ?? string.Empty).Trim().Split('.');
+        if (parts.Length != 4 || parts.Any(p => p.Length is 0 or > 3 || !p.All(char.IsAsciiDigit) || (p.Length > 1 && p[0] == '0') || int.Parse(p, CultureInfo.InvariantCulture) > 255))
+        {
+            return null;
+        }
+
+        return IPAddress.Parse(string.Join('.', parts));
+    }
 
     private static string? Canonical(string? ip) => ip is not null && IPAddress.TryParse(ip, out var parsed) ? parsed.ToString() : ip;
 

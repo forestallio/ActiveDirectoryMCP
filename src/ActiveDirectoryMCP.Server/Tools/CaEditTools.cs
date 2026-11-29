@@ -152,24 +152,41 @@ public sealed class CaEditTools
 
         var (t, c) = await TargetAsync(ca, domain, "ad_set_ca_setting", cancellationToken).ConfigureAwait(false);
         var key = node?.Trim() ?? string.Empty;
-        if (node is null && CaNames.IsPolicySetting(entry))
+        var policySetting = string.IsNullOrWhiteSpace(node) && CaNames.IsPolicySetting(entry);
+        if (policySetting)
         {
             var policy = await _ca.GetConfigEntryAsync(c.Config, "PolicyModules", "Active", cancellationToken).ConfigureAwait(false) as string
                 ?? throw new ArgumentException("The CA has no active policy module.");
             key = "PolicyModules\\" + policy;
         }
 
-        object? newValue = null;
-        if (flagsGiven)
+        var map = CaNames.FlagsOf(entry);
+        var given = flagsGiven || delete ? null : ValueOf(value!.Value);
+
+        // The new value is computed from the current one under the edit gate (no lost update between two changes of the same flags).
+        object? Compute(object? current)
         {
-            var map = CaNames.FlagsOf(entry);
-            var current = await _ca.GetConfigEntryAsync(c.Config, key, entry, cancellationToken).ConfigureAwait(false);
+            if (delete)
+            {
+                return null;
+            }
+
+            if (!flagsGiven)
+            {
+                return Coerce(entry, current, given!);
+            }
+
+            if (current is null && policySetting)
+            {
+                throw new ArgumentException($"{entry} was not found under {key}; the policy module keeps it there, so nothing was changed.");
+            }
+
             if (current is not null and not int and not long)
             {
                 throw new ArgumentException($"{entry} is not a number, so it has no flags.");
             }
 
-            var bits = (uint)Convert.ToInt64(current ?? 0, CultureInfo.InvariantCulture);
+            var bits = unchecked((uint)Convert.ToInt64(current ?? 0, CultureInfo.InvariantCulture));
             foreach (var f in addFlags ?? [])
             {
                 bits |= CaNames.ParseFlag(map, f);
@@ -180,14 +197,10 @@ public sealed class CaEditTools
                 bits &= ~CaNames.ParseFlag(map, f);
             }
 
-            newValue = unchecked((int)bits);
-        }
-        else if (!delete)
-        {
-            newValue = ValueOf(value!.Value);
+            return unchecked((int)bits);
         }
 
-        return await _engine.SetCaSettingAsync(t, c, key, entry, newValue, dryRun, cancellationToken).ConfigureAwait(false);
+        return await _engine.SetCaSettingAsync(t, c, key, entry, Compute, dryRun, cancellationToken).ConfigureAwait(false);
     });
 
     [McpServerTool(Name = "ad_set_ca_permission", Title = "Change a CA permission", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
@@ -211,11 +224,11 @@ public sealed class CaEditTools
 
         var (t, c) = await TargetAsync(ca, domain, "ad_set_ca_permission", cancellationToken).ConfigureAwait(false);
         var (sid, _) = await SecurityEditTools.ResolveTrusteeAsync(_ad, t.Domain, trustee, cancellationToken).ConfigureAwait(false);
-        var current = await _ca.GetConfigEntryAsync(c.Config, string.Empty, "Security", cancellationToken).ConfigureAwait(false) as byte[]
-            ?? throw new ArgumentException($"The CA {c.Name} has no Security value to change.");
         var mask = rights.Aggregate(0, (m, r) => m | (int)CaNames.Rights.First(x => x.Name == r.ToString()).Bit);
-        var updated = ChangePermission(current, sid, mask, accessType == CaAccessType.Allow ? AccessControlType.Allow : AccessControlType.Deny, remove);
-        return await _engine.SetCaSettingAsync(t, c, string.Empty, "Security", updated, dryRun, cancellationToken).ConfigureAwait(false);
+        var type = accessType == CaAccessType.Allow ? AccessControlType.Allow : AccessControlType.Deny;
+        return await _engine.SetCaSettingAsync(t, c, string.Empty, "Security",
+            current => ChangePermission(current as byte[] ?? throw new ArgumentException($"The CA {c.Name} has no Security value to change."), sid, mask, type, remove),
+            dryRun, cancellationToken).ConfigureAwait(false);
     });
 
     [McpServerTool(Name = "ad_restart_ca_service", Title = "Restart Certificate Services", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
@@ -258,6 +271,25 @@ public sealed class CaEditTools
         sd.GetBinaryForm(bytes, 0);
         return bytes;
     }
+
+    /// <summary>
+    /// The given value in the type of the current one, so a number stays a number (REG_DWORD) and a list stays a list (REG_MULTI_SZ). An absent value
+    /// takes the type of the input.
+    /// </summary>
+    internal static object Coerce(string entry, object? current, object value) => (current, value) switch
+    {
+        (null, _) => value,
+        (int or long, int) => value,
+        (int or long, string s) when int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n,
+        (int or long, _) => throw new ArgumentException($"{entry} is a number; give a number."),
+        (string, string) => value,
+        (string, _) => throw new ArgumentException($"{entry} is a text; give a text."),
+        (byte[], _) => throw new ArgumentException($"{entry} is a binary value and cannot be set here."),
+        (IEnumerable<object?>, string s) => new[] { s },
+        (IEnumerable<object?>, string[]) => value,
+        (IEnumerable<object?>, _) => throw new ArgumentException($"{entry} is a list of texts; give a text or a list of texts."),
+        _ => value,
+    };
 
     internal static object ValueOf(JsonElement value) => value.ValueKind switch
     {

@@ -18,22 +18,34 @@ internal sealed class FakeExecutor : IAdCommandExecutor
     public Task<IReadOnlyList<AdRecord>> InvokeAsync(AdCommand command, CancellationToken cancellationToken)
     {
         Commands.Add(command);
+        Wrote(command);
         return Task.FromResult(Handler(command));
     }
 
+    /// <summary>Like the real executor, notes writes in the running edit (for incomplete-edit records).</summary>
+    private static void Wrote(AdCommand command)
+    {
+        if (!command.IsReadOnly)
+        {
+            ActiveDirectoryMCP.Core.Changes.EditScope.Wrote(command.ToString());
+        }
+    }
+
     /// <summary>Like the real executor: the selected source records are passed to the target as the object parameter.</summary>
-    public Task<int> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken)
+    public Task<ForEachResult> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken)
     {
         Commands.Add(source);
         var picked = Handler(source).Where(select).ToList();
+        var output = new List<AdRecord>();
         foreach (var record in picked)
         {
             var command = target.Clone().With(objectParameter, record);
             Commands.Add(command);
-            Handler(command);
+            Wrote(command);
+            output.AddRange(Handler(command));
         }
 
-        return Task.FromResult(picked.Count);
+        return Task.FromResult(new ForEachResult(picked.Count, output));
     }
 }
 

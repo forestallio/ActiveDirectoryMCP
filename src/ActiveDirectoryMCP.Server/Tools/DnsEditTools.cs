@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.ComponentModel;
 using System.Net;
 using System.Net.Sockets;
@@ -77,7 +78,7 @@ public sealed class DnsEditTools
         [Description(DryRunText)] bool dryRun = false,
         CancellationToken cancellationToken = default) => Run(zone, name, type, domain, dnsServer, "ad_add_dns_record", (t, z, n, ty) =>
     {
-        var record = DnsRecordValue.Create(ty, ipAddress, hostName, preference, priority, weight, port, text, ttlSeconds ?? 0);
+        var record = DnsRecordValue.Create(ty, ipAddress, hostName, preference, priority, weight, port, text, Ttl(ttlSeconds));
         return _engine.SetDnsRecordsAsync(t, t.Server, z, n, ty, current =>
         {
             var same = current.FirstOrDefault(c => c.SameData(record));
@@ -149,7 +150,7 @@ public sealed class DnsEditTools
         [Description(DryRunText)] bool dryRun = false,
         CancellationToken cancellationToken = default) => Run(zone, name, type, domain, dnsServer, "ad_set_dns_record", (t, z, n, ty) =>
     {
-        var record = DnsRecordValue.Create(ty, ipAddress, hostName, preference, priority, weight, port, text, ttlSeconds ?? 0);
+        var record = DnsRecordValue.Create(ty, ipAddress, hostName, preference, priority, weight, port, text, Ttl(ttlSeconds));
         return _engine.SetDnsRecordsAsync(t, t.Server, z, n, ty, current =>
         {
             var keep = ttlSeconds is null ? current.FirstOrDefault(c => c.SameData(record)) : null;
@@ -201,14 +202,41 @@ public sealed class DnsEditTools
     internal static string NetworkId(string value)
     {
         var parts = value.Trim().Split('/');
-        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var ip) || !int.TryParse(parts[1], out var length)
+        var ip = parts.Length != 2 ? null
+            : parts[0].Contains('.') ? DnsRecordValue.StrictIPv4(parts[0])
+            : IPAddress.TryParse(parts[0], out var v6) && v6.AddressFamily == AddressFamily.InterNetworkV6 ? v6 : null;
+        if (ip is null || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var length)
             || length < 1 || length > (ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))
         {
             throw new ArgumentException($"networkId '{value}' is not an address with a prefix length, for example 10.1.2.0/24.");
         }
 
+        // The address must be the network itself (no host bits), as Add-DnsServerPrimaryZone derives the zone name from it.
+        var bytes = ip.GetAddressBytes();
+        for (var bit = length; bit < bytes.Length * 8; bit++)
+        {
+            if ((bytes[bit / 8] & (0x80 >> (bit % 8))) != 0)
+            {
+                throw new ArgumentException($"networkId '{value}' has host bits set; give the network address, for example {Network(bytes, length)}/{length}.");
+            }
+        }
+
         return $"{ip}/{length}";
     }
+
+    private static IPAddress Network(byte[] bytes, int length)
+    {
+        var copy = (byte[])bytes.Clone();
+        for (var bit = length; bit < copy.Length * 8; bit++)
+        {
+            copy[bit / 8] &= (byte)~(0x80 >> (bit % 8));
+        }
+
+        return new IPAddress(copy);
+    }
+
+    private static int Ttl(int? ttlSeconds) =>
+        ttlSeconds is { } s ? s >= 1 ? s : throw new ArgumentException("ttlSeconds must be 1 or more; leave it out for the zone default.") : 0;
 
     private Task<EditResult> Run(string zone, string name, DnsRecordType type, string? domain, string? dnsServer, string tool,
         Func<EditTarget, string, string, string, Task<EditResult>> action, CancellationToken cancellationToken) =>
@@ -223,6 +251,6 @@ public sealed class DnsEditTools
     private async Task<EditTarget> TargetAsync(string? domain, string? dnsServer, string tool, CancellationToken ct)
     {
         var target = await _ad.Domains.ResolveAsync(domain, ct).ConfigureAwait(false);
-        return new EditTarget(target, string.IsNullOrWhiteSpace(dnsServer) ? target.Server : dnsServer.Trim(), tool);
+        return new EditTarget(target, await DnsTools.DnsServerAsync(_ad, target, dnsServer, ct).ConfigureAwait(false), tool);
     }
 }

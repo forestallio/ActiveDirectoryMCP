@@ -42,7 +42,7 @@ public enum AccountStateAction
 [McpServerToolType]
 public sealed class EditTools
 {
-    private const string DomainText = "DNS name of the domain. Default: the configured default domain or the computer's domain.";
+    private const string DomainText = "DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain.";
     private const string DryRunText = "true: only validate and show the current and intended state; nothing is written and nothing is recorded.";
     private const string IdentityText = "sAMAccountName, userPrincipalName, distinguished name, SID or objectGUID.";
     private const string Recorded = " The change is recorded with its before and after values (changeId in the result) and can be undone with ad_rollback_change.";

@@ -23,7 +23,7 @@ public sealed partial class EditEngine
     ];
 
     public Task<EditResult> CopyCertTemplateAsync(EditTarget t, string config, AdRecord source, string name, string displayName, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var existing = await _ad.RunAsync(
                 AdCommand.Create(AdCmdlets.GetADObject).With("SearchBase", PkiPaths.Templates(config)).With("SearchScope", "OneLevel")
@@ -75,9 +75,18 @@ public sealed partial class EditEngine
                         .With("DisplayName", displayName).With("OtherAttributes", table).With("Server", t.Server).Writes(),
                     ct).ConfigureAwait(false);
             }
-            catch (AdCommandException)
+            catch (AdCommandException ex) when (ex.Kind != AdErrorKind.Timeout)
             {
-                await _ad.RunAsync(AdCommand.Create(AdCmdlets.RemoveADObject).With("Identity", oidDn).With("Server", t.Server).Writes(), ct).ConfigureAwait(false);
+                // The template was not created: remove the OID object again, best effort, and report the original error. (After a timeout the
+                // template may exist, so nothing is removed; the edit is recorded as incomplete with both writes.)
+                try
+                {
+                    await _ad.RunAsync(AdCommand.Create(AdCmdlets.RemoveADObject).With("Identity", oidDn).With("Server", t.Server).Writes(), ct).ConfigureAwait(false);
+                }
+                catch (AdCommandException)
+                {
+                }
+
                 throw;
             }
 
@@ -100,7 +109,7 @@ public sealed partial class EditEngine
 
     /// <summary>Deletes a copied template and its OID object (the rollback of a copy).</summary>
     private Task<EditResult> DeleteCertTemplateAsync(EditTarget t, Guid templateGuid, Guid? oidGuid, string config, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var row = await ReadAsync(t.Server, templateGuid, ["cn", "msPKI-Cert-Template-OID"], typed: false, ct).ConfigureAwait(false);
             var dn = row.GetString("DistinguishedName") ?? string.Empty;
@@ -129,7 +138,7 @@ public sealed partial class EditEngine
         }, ct);
 
     private Task<EditResult> RestoreCertTemplateAsync(EditTarget t, ChangeRecord deleted, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var oidGuid = deleted.Details["oidGuid"]?.GetValue<string>() is { } og ? Guid.Parse(og) : (Guid?)null;
             var name = deleted.Details["name"]?.GetValue<string>() ?? deleted.TargetDn;

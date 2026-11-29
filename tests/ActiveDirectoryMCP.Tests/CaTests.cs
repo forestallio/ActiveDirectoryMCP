@@ -376,6 +376,25 @@ public sealed class CaTests : IDisposable
         await Assert.ThrowsAsync<McpException>(() => _read.GetCaRequest(requestId: 99, cancellationToken: TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task An_empty_node_still_writes_policy_settings_to_the_policy_module()
+    {
+        await _tools.SetCaSetting("EditFlags", node: " ", addFlags: ["AttributeSubjectAltName2"], cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1114446 | 0x40000, _ca.Config[Policy + "\\EditFlags"]);
+        Assert.False(_ca.Config.ContainsKey("EditFlags"));
+    }
+
+    [Fact]
+    public async Task A_failed_service_method_is_an_error_not_a_long_wait()
+    {
+        _cimFailure = 2;
+        var error = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => _tools.RestartCaService(cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains("access denied", error.Message);
+        Assert.Equal("Running", _service);
+        Assert.Equal(ChangeOperations.Incomplete, Assert.Single(_store.List()).Operation);
+    }
+
+    private int _cimFailure;
     private readonly List<string> _cimCalls = [];
 
     private IReadOnlyList<AdRecord> Handle(AdCommand command)
@@ -387,6 +406,11 @@ public sealed class CaTests : IDisposable
             case AdCmdlets.InvokeCimMethod:
                 var method = (string)command.GetParameter("MethodName")!;
                 _cimCalls.Add(method);
+                if (_cimFailure != 0)
+                {
+                    return [new AdRecord { ["ReturnValue"] = _cimFailure }];
+                }
+
                 _service = method == "StopService" ? "Stopped" : "Running";
                 return [new AdRecord { ["ReturnValue"] = 0 }];
             default:

@@ -229,6 +229,14 @@ public sealed class SecurityEditTools
             }
             catch (IdentityNotMappedException)
             {
+                // Only the object's own domain may be looked up by the bare name: dropping another domain's prefix could grant the rights to a
+                // same-named account here.
+                var prefix = text[..text.IndexOf('\\')];
+                if (!string.Equals(prefix, target.NetBiosName, StringComparison.OrdinalIgnoreCase) && !string.Equals(prefix, target.DnsName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException($"{text} could not be resolved from this machine, and {prefix} is not the domain of the object ({target.NetBiosName}). Give the trustee as a SID.");
+                }
+
                 text = text[(text.IndexOf('\\') + 1)..];
             }
         }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Execution;
 using ActiveDirectoryMCP.Core.Pki;
 
@@ -17,9 +18,13 @@ public sealed class CaAdministration : ICaAdministration
     private const int CaCrlBase = 0x1;
     private const int CaCrlDelta = 0x2;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly TimeSpan _timeout;
+
+    /// <param name="timeout">Limit for one DCOM call; a call that does not return in time is abandoned (PLAN §2 #27 C). Default: two minutes.</param>
+    public CaAdministration(TimeSpan? timeout = null) => _timeout = timeout ?? TimeSpan.FromMinutes(2);
 
     public Task<CaViewResult> QueryAsync(string config, IReadOnlyList<string> columns, IReadOnlyList<CaRestriction> restrictions, int maxRows, CancellationToken ct) =>
-        RunAsync("ICertView2", () =>
+        RunAsync("ICertView2", false, () =>
         {
             var view = Create("CertificateAuthority.View");
             var rows = new List<AdRecord>();
@@ -87,7 +92,7 @@ public sealed class CaAdministration : ICaAdministration
         }, ct);
 
     public Task<object?> GetConfigEntryAsync(string config, string node, string entry, CancellationToken ct) =>
-        Admin("GetConfigEntry", admin =>
+        Admin("GetConfigEntry", false, admin =>
         {
             try
             {
@@ -101,7 +106,7 @@ public sealed class CaAdministration : ICaAdministration
         }, ct);
 
     public Task SetConfigEntryAsync(string config, string node, string entry, object? value, CancellationToken ct) =>
-        Admin<object?>("SetConfigEntry", admin =>
+        Admin<object?>($"SetConfigEntry {(node.Length == 0 ? string.Empty : node + "\\")}{entry}", true, admin =>
         {
             admin.SetConfigEntry(config, node, entry, value switch
             {
@@ -113,29 +118,29 @@ public sealed class CaAdministration : ICaAdministration
         }, ct);
 
     public Task<object?> GetCaPropertyAsync(string config, int propertyId, int index, int propertyType, CancellationToken ct) =>
-        Admin("GetCAProperty", admin => Normalize((object?)admin.GetCAProperty(config, propertyId, index, propertyType, 0)), ct);
+        Admin("GetCAProperty", false, admin => Normalize((object?)admin.GetCAProperty(config, propertyId, index, propertyType, 0)), ct);
 
-    public Task<int> GetMyRolesAsync(string config, CancellationToken ct) => Admin("GetMyRoles", admin => (int)admin.GetMyRoles(config), ct);
+    public Task<int> GetMyRolesAsync(string config, CancellationToken ct) => Admin("GetMyRoles", false, admin => (int)admin.GetMyRoles(config), ct);
 
     public Task RevokeAsync(string config, string serialNumber, int reason, DateTimeOffset? effective, CancellationToken ct) =>
-        Admin<object?>("RevokeCertificate", admin =>
+        Admin<object?>($"RevokeCertificate {serialNumber} reason {reason}", true, admin =>
         {
             // A zero date means now.
             admin.RevokeCertificate(config, serialNumber, reason, effective is { } e ? e.UtcDateTime : DateTime.FromOADate(0));
             return null;
         }, ct);
 
-    public Task<int> ResubmitAsync(string config, int requestId, CancellationToken ct) => Admin("ResubmitRequest", admin => (int)admin.ResubmitRequest(config, requestId), ct);
+    public Task<int> ResubmitAsync(string config, int requestId, CancellationToken ct) => Admin($"ResubmitRequest {requestId}", true, admin => (int)admin.ResubmitRequest(config, requestId), ct);
 
     public Task DenyAsync(string config, int requestId, CancellationToken ct) =>
-        Admin<object?>("DenyRequest", admin =>
+        Admin<object?>($"DenyRequest {requestId}", true, admin =>
         {
             admin.DenyRequest(config, requestId);
             return null;
         }, ct);
 
     public Task PublishCrlAsync(string config, bool delta, CancellationToken ct) =>
-        Admin<object?>("PublishCRLs", admin =>
+        Admin<object?>($"PublishCRLs {(delta ? "delta" : "base")}", true, admin =>
         {
             // A zero date: the CRL's next update comes from the CA's CRL period (a non-zero date would become the next update).
             admin.PublishCRLs(config, DateTime.FromOADate(0), delta ? CaCrlDelta : CaCrlBase);
@@ -148,8 +153,9 @@ public sealed class CaAdministration : ICaAdministration
         var kind = hr switch
         {
             0x80070002 or 0x80070490 => AdErrorKind.NotFound,
-            0x80070005 or 0x80094004 => AdErrorKind.AccessDenied,
-            0x800706BA or 0x800706BE or 0x800706BF or 0x80070006 or 0x800706B5 => AdErrorKind.Transient,
+            0x80070005 or 0x80094008 or 0x80094009 => AdErrorKind.AccessDenied,
+            0x80094004 => AdErrorKind.NotFound,
+            0x800706BA or 0x800706BE or 0x800706BF or 0x80070006 or 0x800706B5 or 0x800706BB or 0x80080005 or 0x80070015 => AdErrorKind.Transient,
             0x8007000D or 0x80070057 => AdErrorKind.InvalidArgument,
             0x80040154 => AdErrorKind.ModuleMissing,
             _ => AdErrorKind.Other,
@@ -164,8 +170,8 @@ public sealed class CaAdministration : ICaAdministration
         return new AdCommandException(kind, "certadm:" + operation, $"certadm:{operation}: {ex.Message.Trim()} (0x{hr:X8}).{hint}", ex);
     }
 
-    private Task<T> Admin<T>(string operation, Func<dynamic, T> body, CancellationToken ct) =>
-        RunAsync<T>(operation, () =>
+    private Task<T> Admin<T>(string operation, bool write, Func<dynamic, T> body, CancellationToken ct) =>
+        RunAsync<T>(operation, write, () =>
         {
             // object, not dynamic: body(admin) is then an ordinary call that returns T.
             object admin = Create("CertificateAuthority.Admin");
@@ -179,12 +185,17 @@ public sealed class CaAdministration : ICaAdministration
             }
         }, ct);
 
-    private async Task<T> RunAsync<T>(string operation, Func<T> body, CancellationToken ct)
+    private async Task<T> RunAsync<T>(string operation, bool write, Func<T> body, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
+        if (write)
+        {
+            EditScope.Wrote("certadm:" + operation);
+        }
+
         try
         {
-            return await Task.Run(() =>
+            var call = Task.Run(() =>
             {
                 try
                 {
@@ -199,7 +210,17 @@ public sealed class CaAdministration : ICaAdministration
                     // The COM binder maps HRESULTs to .NET exceptions (COMException, FileNotFoundException, UnauthorizedAccessException, ...); map by HRESULT.
                     throw Map(operation, ex);
                 }
-            }, ct).ConfigureAwait(false);
+            }, CancellationToken.None);
+            try
+            {
+                return await call.WaitAsync(_timeout, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException ex)
+            {
+                // The DCOM call cannot be cancelled; it is left to finish on its own and the next call gets new COM objects.
+                throw new AdCommandException(AdErrorKind.Timeout, "certadm:" + operation,
+                    $"certadm:{operation}: the CA did not answer within {_timeout.TotalSeconds:0} seconds; the call was abandoned.{(write ? " The outcome of this change is uncertain." : string.Empty)}", ex);
+            }
         }
         finally
         {

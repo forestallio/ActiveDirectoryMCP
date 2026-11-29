@@ -27,7 +27,7 @@ public sealed partial class EditEngine
     private const string RestartNote = " It takes effect when Certificate Services restarts (ad_restart_ca_service).";
 
     public Task<EditResult> RevokeCertificateAsync(EditTarget t, CaTarget ca, AdRecord row, string reason, DateTimeOffset? effective, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var id = RequestId(row);
             var serial = row.GetString("SerialNumber") ?? throw new ArgumentException($"Request {id} has no certificate.");
@@ -85,7 +85,7 @@ public sealed partial class EditEngine
 
     /// <summary>Approves (resubmits) or denies a pending request. Both are irreversible.</summary>
     public Task<EditResult> ResolveCertificateRequestAsync(EditTarget t, CaTarget ca, AdRecord row, bool approve, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var id = RequestId(row);
             if (row.GetInt64("Request.Disposition") != 9)
@@ -136,7 +136,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> PublishCrlAsync(EditTarget t, CaTarget ca, bool delta, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             const string reason = "A published CRL stays published until the next one replaces it.";
             var kind = delta ? "delta" : "base";
@@ -155,12 +155,16 @@ public sealed partial class EditEngine
                 $"Published a {kind} CRL on {ca.Name}. {reason}", t.Server, null);
         }, ct);
 
-    /// <summary>Writes one value of the CA's configuration (null deletes it); the previous value is recorded for the rollback.</summary>
-    public Task<EditResult> SetCaSettingAsync(EditTarget t, CaTarget ca, string node, string entry, object? value, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+    /// <summary>
+    /// Writes one value of the CA's configuration (null deletes it); the previous value is recorded for the rollback. <paramref name="compute"/> gets the
+    /// current value and returns the new one; it runs under the edit gate, so two flag changes at once cannot lose one another.
+    /// </summary>
+    public Task<EditResult> SetCaSettingAsync(EditTarget t, CaTarget ca, string node, string entry, Func<object?, object?> compute, bool dryRun, CancellationToken ct) =>
+        Serialized(t, async ct =>
         {
             var label = $"{ca.Config}: {(node.Length == 0 ? string.Empty : node + "\\")}{entry}";
             var current = await _ca.GetConfigEntryAsync(ca.Config, node, entry, ct).ConfigureAwait(false);
+            var value = compute(current);
             var before = new JsonObject { ["value"] = TypedValue.Encode(current) };
             var intended = new JsonObject { ["value"] = TypedValue.Encode(value) };
             if (string.Equals(TypedValue.Canonical(before["value"]), TypedValue.Canonical(intended["value"]), StringComparison.Ordinal))
@@ -187,7 +191,7 @@ public sealed partial class EditEngine
 
     /// <summary>Stops and starts Certificate Services on the CA host (CIM Win32_Service over WinRM).</summary>
     public Task<EditResult> RestartCaServiceAsync(EditTarget t, CaTarget ca, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             const string reason = "A restart has nothing to undo.";
             var state = await CaServiceStateAsync(ca.Host, ct).ConfigureAwait(false);
@@ -198,20 +202,57 @@ public sealed partial class EditEngine
                     $"Would {(state == "Running" ? "stop and start" : "start")} Certificate Services (CertSvc) on {ca.Host}; the CA issues no certificates meanwhile.", t.Server, null);
             }
 
+            Exception? failure = null;
             if (state != "Stopped")
             {
                 await CaServiceMethodAsync(ca.Host, "StopService", ct).ConfigureAwait(false);
-                await WaitForCaServiceAsync(ca.Host, "Stopped", ct).ConfigureAwait(false);
+                try
+                {
+                    await WaitForCaServiceAsync(ca.Host, "Stopped", ct).ConfigureAwait(false);
+                }
+                catch (AdCommandException ex)
+                {
+                    failure = ex;
+                }
             }
 
-            await CaServiceMethodAsync(ca.Host, "StartService", ct).ConfigureAwait(false);
-            var final = await WaitForCaServiceAsync(ca.Host, "Running", ct).ConfigureAwait(false);
-            await WaitForCaAnswerAsync(ca, ct).ConfigureAwait(false);
+            // Once a stop was sent, a start is always attempted, so a failed wait does not leave the CA down.
+            string final;
+            try
+            {
+                await CaServiceMethodAsync(ca.Host, "StartService", ct).ConfigureAwait(false);
+                final = await WaitForCaServiceAsync(ca.Host, "Running", ct).ConfigureAwait(false);
+                await WaitForCaAnswerAsync(ca, ct).ConfigureAwait(false);
+            }
+            catch (AdCommandException ex)
+            {
+                failure ??= ex;
+                final = await TryCaServiceStateAsync(ca.Host).ConfigureAwait(false);
+            }
+
             var after = new JsonObject { ["state"] = TypedValue.Encode(final) };
             var record = Save(t, ChangeOperations.CaRestart, ca.ObjectGuid, ca.Config, "service", before, after, CaDetails(ca), false, reason);
+            if (failure is not null)
+            {
+                throw new AdCommandException(failure is AdCommandException a ? a.Kind : AdErrorKind.Other, AdCmdlets.InvokeCimMethod,
+                    $"{failure.Message} Certificate Services on {ca.Host} is now {final}; the restart was recorded as change {record.ChangeId}.", failure);
+            }
+
             return new EditResult(record.ChangeId, false, ChangeOperations.CaRestart, ca.Config, ca.ObjectGuid, Display(before), Display(after), false,
                 $"Restarted Certificate Services on {ca.Host} ({final}).", t.Server, null);
         }, ct);
+
+    private async Task<string> TryCaServiceStateAsync(string host)
+    {
+        try
+        {
+            return await CaServiceStateAsync(host, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (AdCommandException)
+        {
+            return "Unknown";
+        }
+    }
 
     /// <summary>State of CertSvc on the CA host (Running, Stopped, ...).</summary>
     internal async Task<string> CaServiceStateAsync(string host, CancellationToken ct)
@@ -231,8 +272,17 @@ public sealed partial class EditEngine
             $"No request {(requestId is { } r ? r.ToString(CultureInfo.InvariantCulture) : "with serial number " + serialNumber)} in the database of {ca.Name}.");
     }
 
-    internal static string NormalizeSerial(string serial) =>
-        new string((serial ?? string.Empty).Where(char.IsAsciiHexDigit).ToArray()).ToLowerInvariant() is { Length: > 0 } s ? s : throw new ArgumentException($"'{serial}' is not a serial number.");
+    /// <summary>Lower-case hex as the CA stores it; spaces, colons and dashes are dropped, and a 0x prefix. Anything else is refused.</summary>
+    internal static string NormalizeSerial(string serial)
+    {
+        var s = new string((serial ?? string.Empty).Where(c => !char.IsWhiteSpace(c) && c is not (':' or '-')).ToArray());
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            s = s[2..];
+        }
+
+        return s.Length > 0 && s.All(char.IsAsciiHexDigit) ? s.ToLowerInvariant() : throw new ArgumentException($"'{serial}' is not a serial number (hex).");
+    }
 
     private async Task<IReadOnlyList<string>> CheckCaAsync(ChangeRecord record, CancellationToken ct)
     {
@@ -276,7 +326,7 @@ public sealed partial class EditEngine
         return record.Operation switch
         {
             ChangeOperations.CaSetting => SetCaSettingAsync(t, ca, record.Details["node"]!.GetValue<string>(), record.Details["entry"]!.GetValue<string>(),
-                TypedValue.Decode(record.Before["value"]), dryRun, ct),
+                _ => TypedValue.Decode(record.Before["value"]), dryRun, ct),
             _ => RollbackRevocationAsync(t, ca, record, dryRun, ct),
         };
     }
@@ -284,7 +334,11 @@ public sealed partial class EditEngine
     private async Task<EditResult> RollbackRevocationAsync(EditTarget t, CaTarget ca, ChangeRecord record, bool dryRun, CancellationToken ct)
     {
         var row = await CaRequestAsync(ca, record.Details["requestId"]!.GetValue<int>(), null, ct).ConfigureAwait(false);
-        return await RevokeCertificateAsync(t, ca, row, record.Operation == ChangeOperations.CaRevoke ? "ReleaseHold" : "CertificateHold", null, dryRun, ct).ConfigureAwait(false);
+        // Putting a released certificate back on hold keeps the hold's original effective date.
+        DateTimeOffset? effective = TypedValue.Decode(record.Before["revokedEffective"]) is DateTime d ? new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)) : null;
+        return record.Operation == ChangeOperations.CaRevoke
+            ? await RevokeCertificateAsync(t, ca, row, "ReleaseHold", null, dryRun, ct).ConfigureAwait(false)
+            : await RevokeCertificateAsync(t, ca, row, "CertificateHold", effective, dryRun, ct).ConfigureAwait(false);
     }
 
     private static CaTarget CaFromRecord(ChangeRecord record) => new(
@@ -305,6 +359,7 @@ public sealed partial class EditEngine
         ["disposition"] = TypedValue.Encode(row.GetInt64("Request.Disposition")),
         ["revocationReason"] = TypedValue.Encode(CaNames.Reason(row.GetInt64("Request.RevokedReason"))),
         ["revokedWhen"] = TypedValue.Encode(row.GetValueOrDefault("Request.RevokedWhen")),
+        ["revokedEffective"] = TypedValue.Encode(row.GetValueOrDefault("Request.RevokedEffectiveWhen")),
         ["serialNumber"] = TypedValue.Encode(row.GetString("SerialNumber")),
     };
 
@@ -323,15 +378,23 @@ public sealed partial class EditEngine
 
     private async Task CaServiceMethodAsync(string host, string method, CancellationToken ct)
     {
-        var called = await _ad.Executor.InvokeForEachAsync(
+        var result = await _ad.Executor.InvokeForEachAsync(
             CertSvcQuery(host),
             _ => true,
             AdCommand.Create(AdCmdlets.InvokeCimMethod).With("MethodName", method).Writes(),
             "InputObject",
             ct).ConfigureAwait(false);
-        if (called != 1)
+        if (result.Matched != 1)
         {
             throw new AdCommandException(AdErrorKind.NotFound, AdCmdlets.InvokeCimMethod, $"Certificate Services (CertSvc) was not found on {host}.");
+        }
+
+        // Win32_Service methods report failure in ReturnValue, not as an error (2 = access denied, 10 = already running, ...).
+        var code = result.Output.Select(o => o.GetInt64("ReturnValue")).FirstOrDefault(v => v is not null) ?? 0;
+        if (code is not 0 and not 10)
+        {
+            throw new AdCommandException(code == 2 ? AdErrorKind.AccessDenied : AdErrorKind.Other, AdCmdlets.InvokeCimMethod,
+                $"Win32_Service.{method} on {host} returned {code}{(code == 2 ? " (access denied)" : string.Empty)}.");
         }
     }
 

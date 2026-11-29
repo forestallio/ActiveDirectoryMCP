@@ -152,7 +152,7 @@ public sealed class AclTests : IDisposable
         _sd.Store[guid] = Sd($"O:{Admins}G:{Admins}D:(A;;GA;;;{Admins})");
 
         var error = await Assert.ThrowsAsync<ArgumentException>(() => _engine.RollbackAsync(change.ChangeId!, false, false, CancellationToken.None));
-        Assert.Contains("DACL changed", error.Message);
+        Assert.Contains("explicit entries", error.Message);
     }
 
     [Fact]

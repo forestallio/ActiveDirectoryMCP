@@ -9,10 +9,14 @@ public interface IAdCommandExecutor
     /// <summary>
     /// Runs <paramref name="source"/>, keeps the output objects whose converted record matches <paramref name="select"/>, and runs
     /// <paramref name="target"/> once for each of them with the object itself bound to <paramref name="objectParameter"/>. For cmdlets
-    /// that identify an item only by its object (Remove-DnsServerResourceRecord -InputObject). Returns how many objects were acted on.
+    /// that identify an item only by its object (Remove-DnsServerResourceRecord -InputObject). Returns how many objects were acted on and what the target
+    /// commands returned.
     /// </summary>
-    Task<int> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken);
+    Task<ForEachResult> InvokeForEachAsync(AdCommand source, Func<AdRecord, bool> select, AdCommand target, string objectParameter, CancellationToken cancellationToken);
 }
+
+/// <summary>Result of <see cref="IAdCommandExecutor.InvokeForEachAsync"/>: how many source objects matched, and the target commands' output.</summary>
+public sealed record ForEachResult(int Matched, IReadOnlyList<AdRecord> Output);
 
 public enum AdErrorKind
 {

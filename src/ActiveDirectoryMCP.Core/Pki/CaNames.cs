@@ -9,7 +9,7 @@ public static class CaNames
 {
     public static readonly IReadOnlyList<(string Name, uint Bit)> EditFlags =
     [
-        ("RequestExtensionList", 0x2), ("DisableExtensionList", 0x4), ("AddOldKeyUsage", 0x8), ("AddOldCertType", 0x10), ("AttributeEndDate", 0x20),
+        ("EnableRequestExtensions", 0x1), ("RequestExtensionList", 0x2), ("DisableExtensionList", 0x4), ("AddOldKeyUsage", 0x8), ("AddOldCertType", 0x10), ("AttributeEndDate", 0x20),
         ("BasicConstraintsCritical", 0x40), ("BasicConstraintsCa", 0x80), ("EnableAkiKeyId", 0x100), ("AttributeCa", 0x200), ("IgnoreRequesterGroup", 0x400),
         ("EnableAkiIssuerName", 0x800), ("EnableAkiIssuerSerial", 0x1000), ("EnableAkiCritical", 0x2000), ("ServerUpgraded", 0x4000), ("AttributeEku", 0x8000),
         ("EnableDefaultSmime", 0x10000), ("EmailOptional", 0x20000), ("AttributeSubjectAltName2", 0x40000), ("EnableLdapReferrals", 0x80000),
@@ -67,7 +67,7 @@ public static class CaNames
         static string Bare(string s)
         {
             var upper = s.ToUpperInvariant();
-            foreach (var prefix in new[] { "EDITF_", "IF_", "CRLF_", "AUDIT_", "CA_ACCESS_" })
+            foreach (var prefix in new[] { "EDITF_", "IF_", "CRLF_", "AUDIT_FILTER_", "AUDIT_", "CA_ACCESS_" })
             {
                 if (upper.StartsWith(prefix, StringComparison.Ordinal))
                 {

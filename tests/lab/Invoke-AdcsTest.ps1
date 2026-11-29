@@ -152,7 +152,8 @@ try {
         Rollback $s.changeId | Out-Null
         $t = Template $copyName
         $ekus = @($t.applicationPolicies | ForEach-Object name) -join ','
-        Assert-True ($t.validity -eq '2 years' -and -not $t.managerApproval -and $ekus -eq 'Server Authentication' -and $t.version -eq '100.0') "after rollback: $($t.validity) $($t.managerApproval) $ekus $($t.version)"
+        # The rollback is a new change to the template: it raises the minor revision again, so clients read it anew.
+        Assert-True ($t.validity -eq '2 years' -and -not $t.managerApproval -and $ekus -eq 'Server Authentication' -and $t.version -eq '100.2') "after rollback: $($t.validity) $($t.managerApproval) $ekus $($t.version)"
         'set, restored'
     }
 

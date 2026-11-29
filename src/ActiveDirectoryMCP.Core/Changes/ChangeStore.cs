@@ -38,6 +38,9 @@ public static class ChangeOperations
     public const string CaPublishCrl = "CaPublishCrl";
     public const string CaSetting = "CaSetting";
     public const string CaRestart = "CaRestart";
+
+    /// <summary>An edit that failed after it had sent writes; not reversible, the writes are listed in Details.</summary>
+    public const string Incomplete = "Incomplete";
 }
 
 /// <summary>One change made by the server: what was done to which object (by GUID), the typed values before and after, and how to undo it.</summary>

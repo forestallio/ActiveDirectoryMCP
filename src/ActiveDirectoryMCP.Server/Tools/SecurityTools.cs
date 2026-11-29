@@ -53,7 +53,7 @@ public sealed record AclResult(
 [McpServerToolType]
 public sealed class SecurityTools
 {
-    private const string DomainText = "DNS name of the domain. Default: the configured default domain or the computer's domain.";
+    private const string DomainText = "DNS or NetBIOS name of the domain: a domain of the forest, of a trust, or a configured profile. Default: the configured default domain or the computer's domain.";
     private static readonly ConcurrentDictionary<string, string?> SidNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly AdContext _ad;
     private readonly SchemaGuidMap _schema;

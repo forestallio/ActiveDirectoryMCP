@@ -11,6 +11,8 @@ public sealed class CursorStore
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
 
+    public const int MaxEntries = 100;
+
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
 
@@ -25,6 +27,12 @@ public sealed class CursorStore
         if (items.Count <= pageSize)
         {
             return new Page<T>(items, 0, items.Count, truncated, null, context);
+        }
+
+        // At most MaxEntries result sets are kept (a client that pages through many queries does not grow memory without bound): the oldest goes first.
+        while (_entries.Count >= MaxEntries && _entries.OrderBy(e => e.Value.Expires).Select(e => e.Key).FirstOrDefault() is { } oldest)
+        {
+            _entries.TryRemove(oldest, out _);
         }
 
         var id = Guid.NewGuid().ToString("N");

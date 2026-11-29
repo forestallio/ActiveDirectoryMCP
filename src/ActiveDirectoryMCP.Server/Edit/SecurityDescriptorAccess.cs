@@ -1,6 +1,8 @@
 using System.DirectoryServices;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using ActiveDirectoryMCP.Core;
+using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Execution;
 using ActiveDirectoryMCP.Core.Security;
 
@@ -24,17 +26,22 @@ public interface ISecurityDescriptorAccess
 public sealed class DirectorySecurityAccess : ISecurityDescriptorAccess
 {
     private const AuthenticationTypes Authentication = AuthenticationTypes.Secure | AuthenticationTypes.Signing | AuthenticationTypes.Sealing;
+    private readonly TimeSpan _timeout;
+
+    public DirectorySecurityAccess(ActiveDirectoryMcpOptions options) => _timeout = TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds));
 
     public Task<byte[]> ReadAsync(string server, Guid objectGuid, SdParts parts, CancellationToken cancellationToken) =>
-        Task.Run(() => Run("read the security descriptor", () =>
+        Limited("read the security descriptor", false, () =>
         {
             using var entry = Open(server, objectGuid, parts);
             entry.RefreshCache(["nTSecurityDescriptor"]);
             return entry.ObjectSecurity.GetSecurityDescriptorBinaryForm();
-        }), cancellationToken);
+        }, cancellationToken);
 
-    public Task WriteAsync(string server, Guid objectGuid, byte[] securityDescriptor, SdParts parts, CancellationToken cancellationToken) =>
-        Task.Run(() => Run("write the security descriptor", () =>
+    public Task WriteAsync(string server, Guid objectGuid, byte[] securityDescriptor, SdParts parts, CancellationToken cancellationToken)
+    {
+        EditScope.Wrote($"LDAP write of the {parts} of <GUID={objectGuid}> on {server}");
+        return Limited("write the security descriptor", true, () =>
         {
             using var entry = Open(server, objectGuid, parts);
             var security = new ActiveDirectorySecurity();
@@ -42,7 +49,22 @@ public sealed class DirectorySecurityAccess : ISecurityDescriptorAccess
             entry.ObjectSecurity = security;
             entry.CommitChanges();
             return true;
-        }), cancellationToken);
+        }, cancellationToken);
+    }
+
+    /// <summary>The LDAP call on a worker thread, given up after the command timeout (PLAN §2 #27 C); a call that does not return is left behind.</summary>
+    private async Task<T> Limited<T>(string what, bool write, Func<T> body, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Task.Run(() => Run(what, body), CancellationToken.None).WaitAsync(_timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new AdCommandException(AdErrorKind.Timeout, "System.DirectoryServices",
+                $"Could not {what}: no answer within {_timeout.TotalSeconds:0} seconds.{(write ? " The outcome of this write is uncertain." : string.Empty)}", ex);
+        }
+    }
 
     private static DirectoryEntry Open(string server, Guid objectGuid, SdParts parts)
     {

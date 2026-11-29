@@ -95,6 +95,12 @@ public static class TemplatePeriod
     public static int? Days(object? value) =>
         value is byte[] { Length: 8 } bytes ? (int)(-BinaryPrimitives.ReadInt64LittleEndian(bytes) / TicksPerDay) : null;
 
+    /// <summary>Like <see cref="Text(int?)"/>, but a period shorter than a day is shown in hours.</summary>
+    public static string? TextOf(object? value) =>
+        value is byte[] { Length: 8 } bytes && -BinaryPrimitives.ReadInt64LittleEndian(bytes) is var ticks && ticks > 0 && ticks < TicksPerDay
+            ? $"{ticks / 36_000_000_000} hour{(ticks / 36_000_000_000 == 1 ? string.Empty : "s")}"
+            : Text(Days(value));
+
     public static byte[] Encode(int days)
     {
         if (days < 1 || days > 36500)
@@ -179,12 +185,22 @@ public static class TemplateRights
     public static readonly Guid Enroll = Guid.Parse("0e10c968-78fb-11d2-90d4-00c04f79dc55");
     public static readonly Guid AutoEnroll = Guid.Parse("a05b8cc2-17bc-4802-a710-e7c15ab866a2");
 
+    /// <summary>schemaIDGUID of the pKICertificateTemplate class.</summary>
+    public static readonly Guid TemplateClass = Guid.Parse("e5209ca2-3bba-11d2-90cc-00c04fd91ab1");
+
     /// <summary>Enroll, AutoEnroll, FullControl, WriteDacl, WriteOwner, WriteProperty (all or named attributes): one row per ACE that grants or denies one of them.</summary>
     public static IReadOnlyList<TemplateRight> From(ParsedSecurityDescriptor sd, Func<string, string?> translate, Func<Guid, string?>? attributeName = null)
     {
         var rows = new List<TemplateRight>();
         foreach (var ace in sd.Aces)
         {
+            // An inherit-only entry, or one meant for another class of descendant, gives no rights on the template itself.
+            if (ace.PropagationFlags.Contains("InheritOnly", StringComparison.OrdinalIgnoreCase)
+                || (ace.InheritedObjectType is { } inheritedType && inheritedType != TemplateClass))
+            {
+                continue;
+            }
+
             var rights = new List<string>();
             var all = ace.Rights.Contains("GenericAll");
             if (all)

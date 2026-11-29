@@ -33,6 +33,13 @@ public sealed partial class EditEngine
                 continue;
             }
 
+            // An earlier item of this batch can have changed this one's state (a rollback of its rollback): look again before running it.
+            if (_store.Get(record.ChangeId) is { } fresh && IsRolledBack(fresh, _store.Get))
+            {
+                items.Add(Item("Skipped", null, $"already rolled back by {fresh.RolledBackBy}"));
+                continue;
+            }
+
             try
             {
                 var result = await RollbackAsync(record.ChangeId, dryRun, force, ct).ConfigureAwait(false);

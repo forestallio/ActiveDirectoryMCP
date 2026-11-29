@@ -17,10 +17,10 @@ public sealed partial class EditEngine
     /// <summary>Changes the records of one name and type. <paramref name="plan"/> gets the current records and returns the wanted ones.</summary>
     public Task<EditResult> SetDnsRecordsAsync(
         EditTarget t, string server, string zone, string name, string type, Func<IReadOnlyList<DnsRecordValue>, (List<DnsRecordValue> Desired, string What)> plan, bool dryRun, CancellationToken ct) =>
-        Serialized(() => ApplyDnsAsync(t, server, zone, name, type, plan, dryRun, ct), ct);
+        Serialized(t, ct => ApplyDnsAsync(t, server, zone, name, type, plan, dryRun, ct), ct);
 
     public Task<EditResult> CreateDnsZoneAsync(EditTarget t, string server, string? name, string? networkId, string scope, string dynamicUpdate, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var before = await ZoneNamesAsync(server, ct).ConfigureAwait(false);
             var label = name ?? networkId ?? string.Empty;
@@ -49,7 +49,7 @@ public sealed partial class EditEngine
         }, ct);
 
     public Task<EditResult> DeleteDnsZoneAsync(EditTarget t, string server, string zone, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var info = await ZoneAsync(server, zone, ct).ConfigureAwait(false);
             var records = await ZoneRecordCountAsync(server, zone, ct).ConfigureAwait(false);
@@ -85,6 +85,7 @@ public sealed partial class EditEngine
                 ["server"] = server,
                 ["zone"] = zone,
                 ["replicationScope"] = info.GetString("ReplicationScope"),
+                ["directoryPartitionName"] = info.GetString("DirectoryPartitionName"),
                 ["dynamicUpdate"] = info.GetString("DynamicUpdate"),
                 ["partitionDn"] = partitionDn,
                 ["records"] = records,
@@ -98,7 +99,7 @@ public sealed partial class EditEngine
 
     /// <summary>Inverse of a zone delete: zone object back from the Recycle Bin under its original name, its record nodes, then the DNS server loads it.</summary>
     private Task<EditResult> RestoreDnsZoneAsync(EditTarget t, ChangeRecord deleted, bool dryRun, CancellationToken ct) =>
-        Serialized(async () =>
+        Serialized(t, async ct =>
         {
             var d = deleted.Details;
             var server = d["server"]!.GetValue<string>();
@@ -128,7 +129,12 @@ public sealed partial class EditEngine
             }
 
             // Loads the existing zone object instead of creating a new one (lab spike 2026-11-29).
-            await _ad.RunAsync(AdCommand.Create(AdCmdlets.AddDnsServerPrimaryZone).With("Name", zone).With("ReplicationScope", scope).With("ComputerName", server).Writes(), ct).ConfigureAwait(false);
+            // A zone in a custom application partition is loaded with that partition's name.
+            var partitionName = string.Equals(scope, "Custom", StringComparison.OrdinalIgnoreCase) ? d["directoryPartitionName"]?.GetValue<string>() : null;
+            await _ad.RunAsync(
+                AdCommand.Create(AdCmdlets.AddDnsServerPrimaryZone).With("Name", zone).With("ReplicationScope", scope).With("DirectoryPartitionName", partitionName)
+                    .With("DynamicUpdate", d["dynamicUpdate"]?.GetValue<string>()).With("ComputerName", server).Writes(),
+                ct).ConfigureAwait(false);
             var info = await ZoneAsync(server, zone, ct).ConfigureAwait(false);
             var after = ZoneJson(info);
             after["records"] = TypedValue.Encode(await ZoneRecordCountAsync(server, zone, ct).ConfigureAwait(false));
@@ -158,27 +164,43 @@ public sealed partial class EditEngine
             return new EditResult(null, true, ChangeOperations.DnsRecord, label, null, DnsDisplay(current), DnsDisplay(desired), true, $"Would {what} on {server}.", server, null);
         }
 
-        foreach (var record in toRemove)
+        var details = new JsonObject { ["server"] = server, ["zone"] = zone, ["name"] = name, ["type"] = type, ["what"] = what };
+        var wrote = false;
+        try
         {
-            var removed = await _ad.Executor.InvokeForEachAsync(
-                DnsGet(server, zone, name, type),
-                row => DnsNames.IsNode(row, name) && DnsRecordValue.FromRecord(row) is { } v && v.SameData(record) && v.TtlSeconds == record.TtlSeconds,
-                AdCommand.Create(AdCmdlets.RemoveDnsServerResourceRecord).With("ZoneName", zone).With("ComputerName", server).Switch("Force").Writes(),
-                "InputObject",
-                ct).ConfigureAwait(false);
-            if (removed == 0)
+            foreach (var record in toRemove)
             {
-                throw new AdCommandException(AdErrorKind.NotFound, AdCmdlets.RemoveDnsServerResourceRecord, $"The {type} record {record.Data} of {label} was not found on {server}.");
+                wrote = true;
+                var removed = await _ad.Executor.InvokeForEachAsync(
+                    DnsGet(server, zone, name, type),
+                    row => DnsNames.IsNode(row, name) && DnsRecordValue.FromRecord(row) is { } v && v.SameData(record) && v.TtlSeconds == record.TtlSeconds,
+                    AdCommand.Create(AdCmdlets.RemoveDnsServerResourceRecord).With("ZoneName", zone).With("ComputerName", server).Switch("Force").Writes(),
+                    "InputObject",
+                    ct).ConfigureAwait(false);
+                if (removed.Matched == 0)
+                {
+                    throw new AdCommandException(AdErrorKind.NotFound, AdCmdlets.RemoveDnsServerResourceRecord, $"The {type} record {record.Data} of {label} was not found on {server}.");
+                }
+            }
+
+            foreach (var record in toAdd)
+            {
+                wrote = true;
+                await _ad.RunAsync(record.AddCommand(zone, name, server), ct).ConfigureAwait(false);
             }
         }
-
-        foreach (var record in toAdd)
+        catch (AdCommandException ex) when (wrote)
         {
-            await _ad.RunAsync(record.AddCommand(zone, name, server), ct).ConfigureAwait(false);
+            // Part of the change may be done (records removed, the new one not added): record what is there now, so the rollback can put the old records back.
+            var actual = await DnsSetAsync(server, zone, name, type, ct).ConfigureAwait(false);
+            details["error"] = ex.Message;
+            var partial = Save(t, ChangeOperations.DnsRecord, Guid.Empty, label, "dnsRecord", before, DnsJson(actual), details, true, null);
+            throw new AdCommandException(ex.Kind, ex.Command,
+                $"{ex.Message} The change stopped halfway: {label} now has {(actual.Count == 0 ? "no records" : string.Join(", ", actual.Select(a => a.Data)))}. "
+                + $"Recorded as change {partial.ChangeId}; ad_rollback_change restores the records from before.", ex);
         }
 
         var after = await DnsSetAsync(server, zone, name, type, ct).ConfigureAwait(false);
-        var details = new JsonObject { ["server"] = server, ["zone"] = zone, ["name"] = name, ["type"] = type, ["what"] = what };
         var saved = Save(t, ChangeOperations.DnsRecord, Guid.Empty, label, "dnsRecord", before, DnsJson(after), details, true, null);
         return new EditResult(saved.ChangeId, false, ChangeOperations.DnsRecord, label, null, DnsDisplay(current), DnsDisplay(after), true, $"Done: {what} on {server}.", server, null);
     }
@@ -235,7 +257,7 @@ public sealed partial class EditEngine
                 else if (record.Operation == ChangeOperations.DnsZoneCreate)
                 {
                     var extra = (await _ad.RunAsync(AdCommand.Create(AdCmdlets.GetDnsServerResourceRecord).With("ZoneName", zone).With("ComputerName", server), ct).ConfigureAwait(false))
-                        .Count(r => r.GetString("RecordType") is not ("SOA" or "NS"));
+                        .Count(r => !(r.GetString("HostName") == "@" && r.GetString("RecordType") is "SOA" or "NS"));
                     if (extra > 0)
                     {
                         problems.Add($"the zone has {extra} records added after it was created");

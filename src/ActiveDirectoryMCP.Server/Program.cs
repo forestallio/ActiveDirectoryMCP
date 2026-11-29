@@ -41,7 +41,8 @@ builder.Services.AddSingleton(options.Audit);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IAdCommandExecutor>(sp => new SerialRunspaceExecutor(
     sp.GetRequiredService<ILogger<SerialRunspaceExecutor>>(),
-    TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds))));
+    TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds)),
+    TimeSpan.FromSeconds(Math.Max(5, options.Limits.WriteTimeoutSeconds))));
 builder.Services.AddSingleton<IDomainResolver, DomainResolver>();
 builder.Services.AddSingleton<IdentityResolver>();
 builder.Services.AddSingleton<SchemaGuidMap>();
@@ -50,7 +51,7 @@ builder.Services.AddSingleton<AuditLog>();
 builder.Services.AddSingleton<AdContext>();
 builder.Services.AddSingleton(sp => new ChangeStore(options.Changes));
 builder.Services.AddSingleton<ISecurityDescriptorAccess, DirectorySecurityAccess>();
-builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Pki.ICaAdministration, CaAdministration>();
+builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Pki.ICaAdministration>(_ => new CaAdministration(TimeSpan.FromSeconds(Math.Max(5, options.Limits.CommandTimeoutSeconds))));
 builder.Services.AddSingleton<EditEngine>();
 
 // Output schemas list nullable members (nextCursor, note, ...) as required with type [T, null]; write the nulls so results validate.
