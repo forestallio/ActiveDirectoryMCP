@@ -3,8 +3,8 @@
     End-to-end test of the ActiveDirectoryMCP edit and rollback tools in a lab domain.
 
 .DESCRIPTION
-    Starts the server in ReadWrite mode and talks MCP JSON-RPC to it over stdio (one process for the whole run, so
-    nothing depends on an external client). Creates a work OU below the seeded test OU (tests/lab/Seed-Lab.ps1),
+    Starts the server in ReadWrite mode and talks MCP JSON-RPC to it over stdio (scripts/McpStdioClient.ps1; one process
+    for the whole run, so nothing depends on an external client). Creates a work OU below the seeded test OU (tests/lab/Seed-Lab.ps1),
     runs every edit tool against objects in it, rolls each change back and checks the result, then removes the work
     OU again through rollbacks. Change log and audit files go to a fresh folder under -WorkFolder.
     Writes only below OU=<OuName>. Run on the lab management machine as an account that can manage that OU.
@@ -29,54 +29,7 @@ $stamp = Get-Date -Format 'HHmmss'
 $run = Join-Path $WorkFolder (Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 
-#region minimal MCP stdio client
-function Start-Server([hashtable]$Environment) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $ServerExe
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
-    foreach ($k in $Environment.Keys) { $psi.EnvironmentVariables[$k] = $Environment[$k] }
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $server = [pscustomobject]@{
-        Process = $p
-        Writer  = New-Object System.IO.StreamWriter($p.StandardInput.BaseStream, (New-Object System.Text.UTF8Encoding $false))
-        Stderr  = $p.StandardError.ReadToEndAsync()
-        NextId  = 1
-    }
-    $server.Writer.AutoFlush = $true
-    $init = Send-Request $server 'initialize' @{ protocolVersion = '2025-06-18'; capabilities = @{}; clientInfo = @{ name = 'admcp-edit-test'; version = '1.0' } }
-    if (-not $init.serverInfo) { throw 'initialize returned no serverInfo' }
-    $server.Writer.WriteLine((@{ jsonrpc = '2.0'; method = 'notifications/initialized' } | ConvertTo-Json -Compress))
-    return $server
-}
-
-function Send-Request($Server, [string]$Method, $Params) {
-    $id = $Server.NextId
-    $Server.NextId++
-    $Server.Writer.WriteLine((@{ jsonrpc = '2.0'; id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 30 -Compress))
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ($true) {
-        $read = $Server.Process.StandardOutput.ReadLineAsync()
-        $left = [int][Math]::Max(1, ($deadline - (Get-Date)).TotalMilliseconds)
-        if (-not $read.Wait($left)) { throw "Timeout waiting for $Method" }
-        $line = $read.Result
-        if ($null -eq $line) { throw "Server exited during ${Method}: $($Server.Stderr.Result)" }
-        $message = $line | ConvertFrom-Json
-        if ($message.id -eq $id) {
-            if ($message.error) { throw "JSON-RPC error for ${Method}: $($message.error.message)" }
-            return $message.result
-        }
-    }
-}
-
-function Stop-Server($Server) {
-    try { $Server.Writer.Close() } catch { }
-    if (-not $Server.Process.WaitForExit(10000)) { $Server.Process.Kill() }
-}
-#endregion
+. (Join-Path $PSScriptRoot '..\..\scripts\McpStdioClient.ps1')
 
 function Check([string]$Name, [scriptblock]$Body) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -92,7 +45,7 @@ function Check([string]$Name, [scriptblock]$Body) {
 function Assert-True([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 
 function Invoke-Tool([string]$Tool, [hashtable]$Arguments = @{}) {
-    return Send-Request $script:rw 'tools/call' @{ name = $Tool; arguments = $Arguments }
+    return Send-McpRequest $script:rw 'tools/call' @{ name = $Tool; arguments = $Arguments }
 }
 
 function Call([string]$Tool, [hashtable]$Arguments = @{}) {
@@ -130,19 +83,19 @@ $editTools = 'ad_create_user', 'ad_create_group', 'ad_create_ou', 'ad_set_attrib
 'ad_set_group_membership', 'ad_move_object', 'ad_rename_object', 'ad_delete_object', 'ad_restore_object', 'ad_rollback_change', 'ad_list_changes'
 
 Check 'ReadOnly mode lists no edit tools' {
-    $ro = Start-Server @{ ADMCP__Audit__Path = "$run\audit-ro" }
-    try { $names = @((Send-Request $ro 'tools/list' @{}).tools | ForEach-Object name) } finally { Stop-Server $ro }
+    $ro = Start-McpServer -Exe $ServerExe -Environment @{ ADMCP__Audit__Path = "$run\audit-ro" } -TimeoutSeconds $TimeoutSeconds -ClientName admcp-edit-test
+    try { $names = @((Send-McpRequest $ro 'tools/list' @{}).tools | ForEach-Object name) } finally { Stop-McpServer $ro }
     $present = @($editTools | Where-Object { $names -contains $_ })
     Assert-True ($present.Count -eq 0) "edit tools in ReadOnly mode: $($present -join ',')"
     "$($names.Count) tools"
 }
 
-$rw = Start-Server @{ ADMCP__Mode = 'ReadWrite'; ADMCP__Changes__Path = "$run\changes"; ADMCP__Audit__Path = "$run\audit" }
+$rw = Start-McpServer -Exe $ServerExe -Environment @{ ADMCP__Mode = 'ReadWrite'; ADMCP__Changes__Path = "$run\changes"; ADMCP__Audit__Path = "$run\audit" } -TimeoutSeconds $TimeoutSeconds -ClientName admcp-edit-test
 $state = @{}
 
 try {
     Check 'ReadWrite mode lists the edit tools with annotations' {
-        $tools = (Send-Request $rw 'tools/list' @{}).tools
+        $tools = (Send-McpRequest $rw 'tools/list' @{}).tools
         $names = @($tools | ForEach-Object name)
         $missing = @($editTools | Where-Object { $names -notcontains $_ })
         Assert-True ($missing.Count -eq 0) "missing: $($missing -join ',')"
@@ -341,7 +294,7 @@ try {
     Check 'ad_list_changes and admcp://changes/{changeId}' {
         $list = Call 'ad_list_changes' @{ target = $state.Ou; pageSize = 100 }
         Assert-True ($list.total -ge 15) "changes $($list.total)"
-        $res = Send-Request $rw 'resources/read' @{ uri = "admcp://changes/$($state.UserChange)" }
+        $res = Send-McpRequest $rw 'resources/read' @{ uri = "admcp://changes/$($state.UserChange)" }
         $record = $res.contents[0].text | ConvertFrom-Json
         Assert-True ($record.operation -eq 'Create' -and "$($record.targetGuid)" -eq $state.UserGuid) 'wrong change record'
         "changes=$($list.total)"
@@ -376,7 +329,7 @@ try {
     }
 }
 finally {
-    Stop-Server $rw
+    Stop-McpServer $rw
     $rw.Stderr.Result | Set-Content -Path "$run\server-stderr.log" -Encoding UTF8
 }
 

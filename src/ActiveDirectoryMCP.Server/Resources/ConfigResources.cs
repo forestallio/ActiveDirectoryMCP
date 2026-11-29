@@ -25,7 +25,7 @@ public sealed class ConfigResources
     }
 
     [McpServerResource(UriTemplate = "admcp://config/effective", Name = "effective_config", Title = "Effective configuration", MimeType = "application/json")]
-    [Description("Mode, identity, default domain with its pinned domain controller, other resolved domains, limits and the audit folder of this ActiveDirectoryMCP process.")]
+    [Description("Mode, identity, default domain with its pinned domain controller, other resolved domains, limits, and the audit and change log folders of this ActiveDirectoryMCP process.")]
     public async Task<string> GetEffectiveConfig(CancellationToken cancellationToken)
     {
         object defaultDomain;

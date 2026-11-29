@@ -4,7 +4,7 @@
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects.
 
-> **Status:** early development. Read-only, edit and rollback tools work and are tested against a lab forest; documentation is in progress.
+> **Status:** early development (0.1.0). Read-only, edit and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
 
 ## Design in short
 
@@ -14,7 +14,152 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
 - **Built on Microsoft components.** The official MCP C# SDK and the ActiveDirectory PowerShell module hosted in-process (AD Web Services, TCP 9389).
 - **Source only.** No binaries are published; you build it yourself.
 
-## Tools (read-only)
+## Contents
+
+- [Requirements](#requirements)
+- [Build and install](#build-and-install)
+- [Connect an MCP client](#connect-an-mcp-client)
+- [Configuration](#configuration)
+- [Tools](#tools)
+- [Edits, rollback and logs](#edits-rollback-and-logs)
+- [Data handling and security](#data-handling-and-security)
+- [Troubleshooting](#troubleshooting)
+- [Update and uninstall](#update-and-uninstall)
+- [Development](#development)
+
+## Requirements
+
+**Machine that runs the server** (usually the administrator's admin workstation or management server):
+
+- Windows 11 Pro, Enterprise or Education, Windows 10 Enterprise/LTSC, or Windows Server 2016 or later; x64. Tested on Windows Server 2025.
+- Domain-joined, with RSAT:
+  - Windows Server: `Install-WindowsFeature RSAT-AD-PowerShell, GPMC`
+  - Windows 10/11: `Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0` and `Add-WindowsCapability -Online -Name Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0`
+
+  The Group Policy module is needed only for `ad_list_gpos` and `ad_get_gpo_report`.
+- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445).
+- No .NET installation: the build output is self-contained.
+
+**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have. No credentials are stored.
+
+**To build:** the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, on any Windows x64 machine (it can be the same machine).
+
+## Build and install
+
+1. Install the .NET 10 SDK, for example with `winget install --id Microsoft.DotNet.SDK.10 --exact`, or with the installer from the link above. Open a new terminal afterwards so `dotnet` is on the `PATH`.
+2. Get the source and publish it to a folder:
+
+   ```powershell
+   git clone <repository URL> ActiveDirectoryMCP
+   cd ActiveDirectoryMCP
+   dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o C:\ActiveDirectoryMCP
+   ```
+
+   The output (about 130 MB) contains `ActiveDirectoryMCP.exe` and everything it needs. If you build on another machine, copy the whole folder.
+3. Optional: run the unit tests (no Active Directory needed): `dotnet test --solution ActiveDirectoryMCP.slnx`.
+
+The server has no user interface. Started by hand it waits silently for MCP messages on stdin; your MCP client starts and stops it.
+
+## Connect an MCP client
+
+Point the client at `C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe` as a **stdio** server. In JSON, write backslashes twice. The examples with `ADMCP__Mode=ReadWrite` enable the edit tools; leave that variable out to run read-only, or set `Mode` in a [configuration file](#configuration) instead.
+
+**Claude Code**
+
+```powershell
+claude mcp add activedirectory --scope user -- C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe
+# with the edit tools:
+claude mcp add activedirectory --scope user -e ADMCP__Mode=ReadWrite -- C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe
+```
+
+`claude mcp list` shows whether it connected.
+
+**Claude Desktop:** Settings → Developer → Edit Config opens `%APPDATA%\Claude\claude_desktop_config.json`. Add the server, then quit Claude Desktop completely and start it again:
+
+```json
+{
+  "mcpServers": {
+    "activedirectory": {
+      "command": "C:\\ActiveDirectoryMCP\\ActiveDirectoryMCP.exe",
+      "env": { "ADMCP__Mode": "ReadWrite" }
+    }
+  }
+}
+```
+
+**VS Code:** in `.vscode/mcp.json` of a workspace, or in the user configuration (command *MCP: Open User Configuration*):
+
+```json
+{
+  "servers": {
+    "activedirectory": {
+      "type": "stdio",
+      "command": "C:\\ActiveDirectoryMCP\\ActiveDirectoryMCP.exe",
+      "env": { "ADMCP__Mode": "ReadWrite" }
+    }
+  }
+}
+```
+
+**Cursor:** in `%USERPROFILE%\.cursor\mcp.json` (all projects) or `.cursor/mcp.json` in a project, then restart Cursor:
+
+```json
+{
+  "mcpServers": {
+    "activedirectory": {
+      "command": "C:\\ActiveDirectoryMCP\\ActiveDirectoryMCP.exe",
+      "env": { "ADMCP__Mode": "ReadWrite" }
+    }
+  }
+}
+```
+
+Other clients: any MCP client that starts a local stdio server works the same way.
+
+**Check it:** ask the assistant something like *"Using the activedirectory tools, show the domain info"*. The resource `admcp://config/effective` shows the mode, the identity the server runs as and the pinned domain controllers. Without an AI client, the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) (Node.js 22 or later) can call the tools directly: `npx @modelcontextprotocol/inspector C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe`.
+
+## Configuration
+
+Settings are read in this order; later sources override earlier ones:
+
+1. `appsettings.json` next to the exe (replaced when you publish again)
+2. `%APPDATA%\ActiveDirectoryMCP\config.json` (the place for your own settings)
+3. Environment variables `ADMCP__<Section>__<Name>`, for example from the client configuration
+
+`config.json` uses the same layout as `appsettings.json`:
+
+```json
+{
+  "ActiveDirectoryMCP": {
+    "Mode": "ReadWrite",
+    "Domains": [
+      { "Name": "corp.example", "Default": true },
+      { "Name": "emea.corp.example", "Server": "dc01.emea.corp.example" }
+    ],
+    "Limits": { "MaxResults": 2000 }
+  }
+}
+```
+
+| Setting | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `Mode` | `ADMCP__Mode` | `ReadOnly` | `ReadOnly` or `ReadWrite` (registers the edit tools) |
+| `Domains[]` | `ADMCP__Domains__0__Name`, `__Server`, `__Default` | empty | Optional domain profiles: `Name` (DNS name), `Server` (domain controller to use; otherwise one is discovered), `Default`. Not a restriction: any reachable domain can be used through the `domain` parameter |
+| `Limits:MaxResults` | `ADMCP__Limits__MaxResults` | `1000` | Most objects read for one query; more are reported as truncated |
+| `Limits:DefaultPageSize` | `ADMCP__Limits__DefaultPageSize` | `50` | Items per page when the tool call does not say |
+| `Limits:CommandTimeoutSeconds` | `ADMCP__Limits__CommandTimeoutSeconds` | `60` | A command still running after this is stopped |
+| `Audit:Enabled` | `ADMCP__Audit__Enabled` | `true` | Write the audit log |
+| `Audit:Path` | `ADMCP__Audit__Path` | `%LOCALAPPDATA%\ActiveDirectoryMCP\audit` | Audit log folder |
+| `Changes:Path` | `ADMCP__Changes__Path` | `%LOCALAPPDATA%\ActiveDirectoryMCP\changes` | Change log folder (used by rollback) |
+| `Logging:LogLevel:Default` | `Logging__LogLevel__Default` | `Information` | Diagnostic log level; the log goes to stderr, which the MCP client captures |
+
+**Domains and forests.** Without configuration the server uses the computer's domain. Other domains of the forest, and domains of forests with a trust, work through the `domain` parameter of each tool; the first use pins a domain controller for the process lifetime, so reads and the writes that follow them go to the same DC. `ad_search_objects` with `forest=true` searches the whole forest through the Global Catalog. For a forest **without a trust**, use a separate installation: an admin machine where you sign in with an account of that forest, with its own MCP client and ActiveDirectoryMCP.
+
+## Tools
+
+The full reference with every parameter is in [docs/tools.md](docs/tools.md) (generated from the server).
+
+**Read-only (always available)**
 
 | Tool | Purpose |
 |---|---|
@@ -31,11 +176,7 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
 | `ad_list_gpos`, `ad_get_gpo_report` | Group Policy Objects with their links, and one GPO's settings report |
 | `ad_list_deleted_objects` | Objects in the Deleted Objects container |
 
-Resource: `admcp://config/effective` (mode, identity, pinned domain controllers, limits, audit and change log folders).
-
-## Tools (edit, `ReadWrite` mode only)
-
-Every edit tool takes `dryRun=true` to preview: it reads the current values and shows the intended result without writing anything. An applied change returns its `changeId` with the before and after values.
+**Edit (`ReadWrite` mode only)**
 
 | Tool | Purpose |
 |---|---|
@@ -47,51 +188,62 @@ Every edit tool takes `dryRun=true` to preview: it reads the current values and 
 | `ad_move_object`, `ad_rename_object` | Move to another OU, rename |
 | `ad_delete_object` | Delete; `recursive` for containers, `removeProtection` for objects protected from accidental deletion |
 | `ad_restore_object` | Restore from the AD Recycle Bin by objectGUID or last known name |
-| `ad_rollback_change` | Undo a recorded change (see below) |
+| `ad_rollback_change` | Undo a recorded change |
 | `ad_list_changes` | Recorded changes on this machine, newest first |
 
-Resource: `admcp://changes/{changeId}` (one recorded change with typed before and after values).
+**Resources:** `admcp://config/effective` (mode, identity, pinned domain controllers, limits, log folders) and, in `ReadWrite` mode, `admcp://changes/{changeId}` (one recorded change with typed before and after values).
 
-### Rollback
+## Edits, rollback and logs
+
+Every edit tool takes `dryRun=true` to preview: it reads the current values and shows the intended result without writing anything. An applied change returns its `changeId` with the before and after values, read from the pinned domain controller.
 
 `ad_rollback_change` applies the inverse of a recorded change: previous attribute values are written back, created objects are deleted, deleted objects are restored from the Recycle Bin, moves, renames, membership and account-state changes are reversed. The target is found by objectGUID, so a later move or rename does not break it. If the object changed after the recorded change, nothing is done and the differences are returned; `force=true` rolls back anyway. A rollback is itself a recorded change and can be rolled back. Password resets and unlocks cannot be rolled back, and a deletion cannot be undone when the Recycle Bin is not enabled; the tools say so in their result.
 
-## Build
-
-```powershell
-dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o C:\ActiveDirectoryMCP
-```
-
-The output folder runs without a .NET installation. Configure your MCP client to start `C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe` over stdio, for example for Claude Code:
-
-```json
-{ "mcpServers": { "activedirectory": { "command": "C:\\ActiveDirectoryMCP\\ActiveDirectoryMCP.exe" } } }
-```
-
-Settings live in `appsettings.json` next to the exe, `%APPDATA%\ActiveDirectoryMCP\config.json`, or `ADMCP__*` environment variables (for example `ADMCP__Limits__MaxResults=500`).
-
-The server starts read-only. To enable the edit tools, set `Mode` to `ReadWrite`, for example in the client configuration:
-
-```json
-{ "mcpServers": { "activedirectory": { "command": "C:\\ActiveDirectoryMCP\\ActiveDirectoryMCP.exe", "env": { "ADMCP__Mode": "ReadWrite" } } } }
-```
-
-## Logs
-
-- Change log: `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\<changeId>.json` (setting `Changes:Path`), one file per applied change; `ad_rollback_change` reads it, also after a restart. Passwords are not recorded.
-- Audit log: `%LOCALAPPDATA%\ActiveDirectoryMCP\audit\audit-YYYYMMDD.jsonl` (setting `Audit:Path`), one line per tool call with its arguments (password arguments masked), error, duration and `changeId`.
+- **Change log:** `%LOCALAPPDATA%\ActiveDirectoryMCP\changes\<changeId>.json`, one file per applied change. `ad_rollback_change` reads it, also after a restart; changes made on another machine cannot be rolled back here. Passwords are not recorded.
+- **Audit log:** `%LOCALAPPDATA%\ActiveDirectoryMCP\audit\audit-YYYYMMDD.jsonl`, one line per tool call with its arguments (password arguments masked), error, duration and `changeId`.
 - Both are plain files owned by the user who runs the server; they are a convenience, not tamper-proof evidence. Active Directory's own auditing (events 4738, 4728, 5136, ...) remains the authoritative record.
 
-## Data handling
+## Data handling and security
 
-Tool results are sent to the LLM provider that your MCP client uses. If you ask for password, LAPS or BitLocker attributes, they are returned and sent there too, and so is a password generated by `ad_create_user` or `ad_reset_password`. That is the administrator's decision.
+- Tool results are sent to the LLM provider that your MCP client uses. If you ask for password, LAPS or BitLocker attributes, they are returned and sent there too, and so is a password generated by `ad_create_user` or `ad_reset_password`. That is the administrator's decision.
+- Text stored in the directory (descriptions, notes, display names) is returned as data. Anyone who can write such attributes can try to steer an AI that reads them. The server never acts on that text itself, but your AI client might, so check what it proposes before it writes: keep the server read-only unless you need edits, use `dryRun`, and leave the client's tool approval prompts on.
+- Commands run through the ActiveDirectory module with bound parameters only; no script text is built from tool input.
+- Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-## Requirements
+## Troubleshooting
 
-- Windows Server, or Windows Pro/Enterprise, with RSAT: Active Directory module (and Group Policy Management for the GPO tools)
-- A domain account with the Active Directory permissions you want the AI to use
-- To build: .NET 10 SDK
+| Symptom | Cause and fix |
+|---|---|
+| The client lists no tools, or the server "failed to start" | Check the path to `ActiveDirectoryMCP.exe` (doubled backslashes in JSON) and restart the client. The server's diagnostic output is in the client's MCP log (Claude Desktop: `%APPDATA%\Claude\logs`; VS Code: the MCP output channel; Claude Code: `claude --debug`). |
+| Edit tools are missing | `Mode` is not `ReadWrite`. `admcp://config/effective` shows the mode in effect. |
+| "The ActiveDirectory PowerShell module could not be loaded" | Install RSAT: Active Directory module for Windows PowerShell (see [Requirements](#requirements)). |
+| "The GroupPolicy PowerShell module could not be loaded" | Install Group Policy Management Tools (GPMC). |
+| "Unable to contact the server" | No domain controller with AD Web Services was reached: check DNS and TCP 9389, or set `Domains[].Server`. In a remote PowerShell session this is also the Kerberos double hop; run the client in an interactive logon. |
+| "Insufficient access rights" or "Access is denied" | The account lacks the Active Directory permission. Objects protected from accidental deletion need `removeProtection=true` to be deleted. |
+| A group with more than 5000 members fails in `ad_get_group_members` | Use `ad_search_objects` with the LDAP filter given in the error message. |
+| Results are cut off (`truncated: true`) | Narrow the query or raise `Limits:MaxResults`. |
+
+## Update and uninstall
+
+**Update:** close the MCP clients that use the server (the exe is in use while they run), then `git pull` and run the same `dotnet publish` command. Settings in `%APPDATA%\ActiveDirectoryMCP` and the logs in `%LOCALAPPDATA%\ActiveDirectoryMCP` are kept.
+
+**Uninstall:** remove the server from the client configuration (`claude mcp remove activedirectory --scope user` for Claude Code), delete the publish folder, and optionally `%APPDATA%\ActiveDirectoryMCP` and `%LOCALAPPDATA%\ActiveDirectoryMCP`.
+
+## Development
+
+```powershell
+dotnet build ActiveDirectoryMCP.slnx
+dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Directory needed
+.\scripts\Update-ToolReference.ps1                  # regenerate docs/tools.md after changing a tool
+```
+
+- `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
+- `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
+- `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback). Run them only in a lab.
+
+Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). Copyright forestall.io; see [NOTICE](NOTICE).
