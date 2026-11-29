@@ -9,7 +9,7 @@ This file is kept so that Claude sessions working on the project do not lose con
 - **PLAN.md is the single source of truth.** If a decision changes, update PLAN.md first.
 
 ## Current status (2026-11-29)
-- Planning: PLAN.md v0.20 (2026-11-29; the MCP makes no decisions, scope is only MCP + rollback, source-code-only distribution; DNS and AD CS are in scope). Repository: https://gitlab.com/forestall/ActiveDirectoryMCP (public, `main`; 2026-11-29). Before publishing, the history was cleaned of lab machine and project names; the old history stays only on a local backup branch, never push it.
+- Planning: PLAN.md v0.20 (2026-11-29; the MCP makes no decisions, scope is only MCP + rollback, source-code-only distribution; DNS and AD CS are in scope). Repository: https://gitlab.com/forestall/ActiveDirectoryMCP (public, `main`; 2026-11-29). Before publishing, the history was cleaned of lab machine and project names; push only `main` (HTTPS; the repo-local credential helper is `glab auth git-credential`, T3 has no SSH key for GitLab).
 - Development happens on the **T3 machine** (build + unit tests). T3 is not a domain member and has no direct route to the lab network.
 - The lab has a **management server** dedicated to ActiveDirectoryMCP and connected to two networks (domain member, RSAT, Node, Git, Claude Code). It is reached directly from T3 through a WinRM run-as endpoint and RDP; integration and end-to-end tests run there (PLAN §9). Lab-specific name/IP/access details are not in the repo; they are in local notes.
 - Phase 0 done: spikes 1–3 GO ([docs/spikes.md](docs/spikes.md)), lab seed (`tests/lab/Seed-Lab.ps1`).
