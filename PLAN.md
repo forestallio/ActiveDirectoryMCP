@@ -1,0 +1,347 @@
+# ActiveDirectoryMCP — Mimari ve Geliştirme Planı
+
+> Durum: **Taslak v0.3** (2026-11-29). v0.2'den farkı: MCP karar vermeyen bir veri/edit katmanına indirildi (§2 #13–19); kapsam yalnızca MCP sunucusu + rollback; dağıtım yalnızca kaynak kod (§12).
+> Proje adı: **ActiveDirectoryMCP** (2026-11-29). Teknik kısa önek `admcp` (ortam değişkenleri `ADMCP__*`, resource URI'leri `admcp://`).
+> Lisans: **Apache-2.0**, açık kaynak. Versiyon kontrolü önce yerel git, sonra GitLab.
+
+---
+
+## 1. Amaç ve kapsam
+
+On-prem Active Directory ile bir LLM istemcisi (Claude Desktop, Claude Code, VS Code, Cursor) üzerinden
+doğal dilde etkileşime geçmeyi sağlayan, **adminin kendi makinesinde, kendi kimliğiyle çalışan** bir MCP sunucusu.
+
+MCP **karar vermez**: istenen veriyi getirir veya istenen değişikliği yapar. Analiz, risk değerlendirmesi,
+Tier-0 tanımı, güvenlik bulgusu tespiti ve düzeltme kararları kullanıcının kendi AI'ına ve kendisine aittir.
+Yetkiyi yalnızca AD ACL'leri belirler.
+
+| Alan (v1) | Örnek |
+|---|---|
+| **Arama / detay** | "Muhasebe OU'sundaki kilitli kullanıcılar kim?", "Bu kullanıcı hangi gruplara iç içe üye?", "Domain kökünün ACL'ini getir" |
+| **Edit** | Kullanıcı/grup/OU oluşturma, attribute güncelleme, enable/disable/unlock, parola sıfırlama, grup üyeliği, taşıma, silme ve geri yükleme |
+| **Rollback** | MCP'nin yaptığı bir değişikliği `changeId` ile geri almak |
+
+### Kapsam dışı
+Ürün **yalnızca MCP sunucusudur** (2026-11-29). Şunlar yoktur:
+- Website, CLI modları (`--doctor` vb.), dosyaya export, prompt'lar
+- Hazır rapor tool'ları, güvenlik kontrol kataloğu, mitigation (kullanıcının AI'ı arama tool'larıyla kurar)
+- Politika motoru: Tier-0 koruması, OU yazma kapsamı, attribute allow/deny listeleri, risk puanı
+- Entra ID / Microsoft Graph; şema değişiklikleri; ACL ve GPO düzenleme
+- Barındırılan (hosted) servis, HTTP transport, çok kullanıcılı web uygulaması
+- Host seviyesinde veri toplama (oturumlar, yerel adminler — SMB/RPC ile makinelere bağlanma)
+- Binary dağıtım ve kod imzalama (§12)
+- Telemetri: araç hiçbir yere veri göndermez (tek dış iletişim, istemcinin kendi LLM bağlantısıdır)
+
+---
+
+## 2. Alınan kararlar
+
+| # | Konu | Karar | Gerekçe |
+|---|---|---|---|
+| 1 | Dağıtım | Yerel **stdio** MCP. Dağıtım **yalnızca kaynak kod**; doküman repodaki README. Website yok (2026-11-29) | Herkes kendi ortamında derler ve çalıştırır; hosting, OAuth, çok kiracılılık yok |
+| 2 | Kullanım | Tek kurum, iç araç | Basit kimlik modeli |
+| 3 | Kapsam | Yalnızca on-prem AD | Entra sonradan eklenebilir |
+| 4 | AD katmanı | **PowerShell ActiveDirectory modülü** (+ GroupPolicy), ADWS (9389) üzerinden | Hazır, Microsoft destekli; LDAP signing/channel binding dertleri yok |
+| 5 | Protokol katmanı | **C# / .NET 10 LTS + resmi MCP C# SDK** (`ModelContextProtocol` 2.x) | PowerShell .NET üzerinde; tipli parametre bağlama |
+| 6 | PowerShell hosting | `Microsoft.PowerShell.SDK` 7.6 (.NET 10 tabanlı), süreç içi runspace pool | Modül bir kez yüklenir; `AddCommand/AddParameter` ile injection imkânsız |
+| 7 | Kimlik | MCP'yi başlatan Windows kullanıcısının Kerberos bileti | Yetkiyi AD ACL'leri zorlar, AD logları gerçek admini gösterir, parola saklanmaz |
+| 8 | Varsayılan mod | **Read-only**; edit tool'ları yalnızca config ile açılan `ReadWrite` modda kayıt edilir | Yazma bilinçli açılır; karar değil, kurulum ayarı |
+| 9 | Lisans / barındırma | Açık kaynak, **Apache-2.0**. Önce yerel git, sonra GitLab (2026-11-29) | İzin verici + açık patent lisansı |
+| 10 | Kod imzalama | **Yok** — binary dağıtılmıyor (2026-11-29) | Kullanıcı kaynaktan kendisi derler; `.pfx` gerekmez |
+| 11 | Çoklu domain | v1'den itibaren **birden fazla domain/forest** profili | Lab'da çoklu domain/forest var; trust senaryoları test edilebilir |
+| 12 | Test ortamı | Mevcut lab + ActiveDirectoryMCP'ye ayrılmış yönetim sunucusu (§9) | Domain üyesi, RSAT ve MCP istemcisi aynı makinede: hedef kullanımın aynısı |
+| 13 | MCP'nin rolü (2026-11-29) | **Karar vermez.** Politika motoru, Tier-0 koruması, OU kapsamı, attribute listeleri, risk puanı yok | Kullanan zaten admin; analiz ve kararlar kullanıcının AI'ında. MCP bir güvenlik sınırı değildir (§6) |
+| 14 | Okuma (2026-11-29) | **Kısıt yok**: parola, LAPS, BitLocker dahil adminin AD'den okuyabildiği her attribute döner | Admin bu verileri zaten görebilir; yasaklı liste gereksiz karmaşıklık |
+| 15 | Değişiklik akışı (2026-11-29) | **Tek adım + `dryRun`**: tool değişikliği doğrudan yapar, önceki/sonraki değerleri döner ve değişiklik kaydına yazar. Plan/apply motoru ve native onay penceresi yok | Onay, istemcinin kendi tool onayı; `dryRun` önizleme sağlar |
+| 16 | Silme (2026-11-29) | Nesne silme ve Recycle Bin'den geri yükleme **dahil** | Edit kapsamının parçası; karar kullanıcıda |
+| 17 | Kapsam (2026-11-29) | **Yalnızca MCP sunucusu**: arama/detay + edit + rollback. Raporlar, güvenlik kontrolleri, mitigation, website, CLI modları, export yok | Ürün bir MCP; analiz kullanıcının AI'ında |
+| 18 | Rollback (2026-11-29) | `ad_rollback_change(changeId)`: MCP'nin yaptığı bir değişikliği kayıtlı önceki değerlerle geri alır (§6.4) | Kullanıcının istediği ek yetenek; elle geri almaya gerek kalmaz |
+| 19 | Dil (2026-11-29) | Tool adları, açıklamaları, parametre şemaları ve çıktılar **tamamen İngilizce**; README de İngilizce | LLM'ler için standart; açık kaynak kitlesi |
+
+### Doğrulanan teknik bilgiler (2026-11-29)
+- Resmi C# SDK **1.0** Mart 2026'da (spec 2025-11-25), **2.0** Temmuz 2026'da (spec 2026-07-28) çıktı; güncel sürüm **2.4.0**. Hedefler: net8.0, net9.0, net10.0, netstandard2.0. Kaynaklar: [v1.0 duyurusu](https://devblogs.microsoft.com/dotnet/release-v10-of-the-official-mcp-csharp-sdk/), [sürümler](https://github.com/modelcontextprotocol/csharp-sdk/releases).
+- MCP spec **2026-07-28**: oturum/handshake kaldırıldı; sunucudan başlatılan elicitation yerine **MRTR** (`input_required` sonucu, istemci isteği yanıtlarla tekrarlar); MCP Logging, Sampling ve Roots *deprecated*. Kaynak: [changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog).
+- `ActiveDirectory` modülü PowerShell 7 ile **native uyumlu**; `GroupPolicy` modülü **"Untested with Compatibility Layer"** → risk, Faz 0'da test edilecek. Kaynak: [PS7 modül uyumluluğu](https://learn.microsoft.com/powershell/windows/module-compatibility?view=windowsserver2025-ps).
+- PowerShell 7.6, .NET 10 (LTS) üzerine kurulu. Kaynak: [5.1 ve 7.x farkları](https://learn.microsoft.com/powershell/scripting/whats-new/differences-from-windows-powershell?view=powershell-7.6).
+
+**Spec değişikliklerinin bize etkisi:**
+- Loglama MCP üzerinden değil, **stderr + yerel dosya** üzerinden yapılır (stdout yalnızca JSON-RPC'ye ayrılır).
+- Onay istemcinin tool onayıdır; MRTR/elicitation kullanılmaz.
+- Uzun sorgular için Tasks eklentisi v1'de kullanılmaz; senkron çalışma + zaman aşımı + cursor ile sayfalama.
+
+---
+
+## 3. Mimari
+
+```
+┌──────────────────────── Adminin makinesi (PAW / jump server) ────────────────────────┐
+│                                                                                       │
+│  MCP istemcisi (Claude Desktop / Claude Code / VS Code / Cursor)                      │
+│        │  stdio (JSON-RPC)                                                            │
+│        ▼                                                                              │
+│  ActiveDirectoryMCP.exe  (.NET 10 — adminin kendi Windows oturumuyla çalışır)         │
+│   ├─ MCP katmanı (ModelContextProtocol SDK): tools · resources                        │
+│   ├─ Sorgu katmanı: kimlik çözme, attribute seçimi, limitler, cursor sayfalama        │
+│   ├─ Edit katmanı: dryRun · önce oku → uygula → sonra oku · rollback                  │
+│   ├─ Yürütme katmanı: PowerShell runspace pool (ActiveDirectory, GroupPolicy)         │
+│   └─ Değişiklik kaydı + audit log (JSONL)                                             │
+│        │ ADWS 9389 (Kerberos)              │ SMB — SYSVOL (salt okuma)                │
+└────────┼───────────────────────────────────┼──────────────────────────────────────────┘
+         ▼                                   ▼
+   Domain Controller'lar               \\<domain>\SYSVOL
+```
+
+### Katmanların sorumlulukları
+- **MCP katmanı:** Tool/resource tanımları, girdi şemaları, yapılandırılmış çıktı. İş mantığı içermez.
+- **Sorgu katmanı:** Tek `identity` parametresini nesneye çözer, istenen attribute'ları ister, sonuç limitlerini ve sayfalamayı uygular. Veriyi yorumlamaz.
+- **Edit katmanı:** Her edit için hedefin önceki halini okur; `dryRun` ise yalnızca farkı döner, değilse uygular, sonraki hali okur ve ikisini değişiklik kaydına yazar. Rollback bu kayıttan ters işlemi üretir. İzin/risk kararı vermez; yetkiyi AD ACL'leri belirler.
+- **Yürütme katmanı:** Yalnızca allowlist'teki cmdlet'leri `AddCommand().AddParameter()` ile çağırır. `AddScript`, `Invoke-Expression` ve string birleştirme **yasak**.
+
+---
+
+## 4. Proje yapısı
+
+```
+/
+├─ PLAN.md · CLAUDE.md · README.md · LICENSE · NOTICE · SECURITY.md
+├─ global.json · Directory.Build.props · Directory.Packages.props
+├─ ActiveDirectoryMCP.slnx
+├─ src/
+│  ├─ ActiveDirectoryMCP.Server/       # Program.cs, MCP host, DI, tool sınıfları (Tools/Search, Tools/Edit)
+│  ├─ ActiveDirectoryMCP.Core/         # modeller, config, sorgu ve edit katmanı, değişiklik kaydı, rollback
+│  └─ ActiveDirectoryMCP.PowerShell/   # runspace pool, cmdlet allowlist, PSObject → DTO eşleme, hata eşleme
+├─ tests/
+│  ├─ ActiveDirectoryMCP.Core.Tests/   # sahte executor ile (AD gerektirmez)
+│  └─ lab/                # Seed-Lab.ps1 + lab'a karşı entegrasyon testleri (lab değerleri gitignore'lu config'te)
+├─ docs/                  # faz notları, spike sonuçları
+└─ scripts/               # geliştirme ortamı kontrolü (CI: GitLab'a taşınınca .gitlab-ci.yml)
+```
+
+---
+
+## 5. Teknik tasarım detayları
+
+### 5.1 PowerShell yürütme katmanı
+- `IAdCommandExecutor` arayüzü → testlerde sahte implementasyon, üretimde `RunspacePoolExecutor`.
+- `InitialSessionState.CreateDefault2()` + `ImportPSModule("ActiveDirectory")`; runspace pool (min 1, max 4).
+- Cmdlet adları derleme zamanında sabit bir allowlist'ten gelir; LLM'den gelen değerler yalnızca **parametre değeri** olarak bağlanır.
+- Ek savunma: runspace'i `NoLanguage` / `ConstrainedLanguage` modunda çalıştırmak (modül bununla çalışıyor mu → Faz 0 spike 2).
+- Her komutta `-Server <pinlenmiş DC>`: bir edit'in önceki/sonraki okuması ve uygulaması **aynı DC'ye** gider (replikasyon gecikmesi yüzünden yanlış "önceki hal" okunmasın). DC, domain profili başına oturum boyunca sabitlenir.
+- Çoklu domain: tool'lar opsiyonel `domain` parametresi alır (yoksa varsayılan profil). Forest genelinde arama Global Catalog üzerinden (`-Server <dc>:3268`) yapılır; GC'de olmayan attribute'lar için ilgili domain'e yönlendirilir.
+- Komut başına zaman aşımı (`CancellationToken` → `PowerShell.Stop()`).
+- Sonuçlar `PSObject` üzerinden okunur; AD modülü assembly'sine derleme zamanında bağımlılık yok.
+- Hata eşleme: `ADIdentityNotFoundException`, `UnauthorizedAccessException`, ADWS bağlantı ve limit hataları → anlaşılır MCP tool hatası (`isError: true`). AD'nin kendi hata mesajı kaybolmadan döner.
+
+### 5.2 Tool tasarım ilkeleri
+- Görev odaklı, makul sayıda tool, `ad_` önekli snake_case isimler.
+- Dar tipli girdiler (enum, sınırlı string), `outputSchema`'lı yapılandırılmış çıktı.
+- Annotation'lar: `readOnlyHint`, `destructiveHint`, `idempotentHint` doğru işaretlenir.
+- **Dinamik tool listesi:** Read-only modda edit tool'ları hiç kayıt edilmez.
+- Tek `identity` parametresi: sAMAccountName, UPN, DN, SID veya GUID kabul edilir; belirsizse hata + adaylar.
+- `attributes` parametresi: istenen attribute'lar aynen döner (kısıt yok, §2 #14). Varsayılan küçük bir set; `*` açıkça istenebilir.
+- Çıktı bütçesi: varsayılan 50 sonuç, üst sınır config'te; fazlası için cursor (kısa ömürlü sunucu tarafı önbellek).
+- Ham LDAP filtresi `ad_search_objects`'te serbestçe kabul edilir (uzunluk limiti dışında). Sunucunun kendi kurduğu filtrelere gömülen değerler (ör. isim araması) RFC 4515'e göre escape edilir; AD modülünün `-Filter` dili string birleştirmeyle kurulmaz. Bu bir yetki kontrolü değil, doğruluk kuralıdır.
+- Grup üyeleri: `Get-ADGroupMember -Recursive` + **kendi sonuç limitimiz** (`maxResults`). ADWS'nin büyük gruplardaki (varsayılan 5000 üye) ve trust üzerinden gelen bazı foreign security principal'lardaki hataları anlaşılır tool hatası olarak döner; davranış Faz 0 spike 2'de lab'da doğrulanır.
+
+### 5.3 Konfigürasyon
+`appsettings.json` (exe yanında) → `%APPDATA%\ActiveDirectoryMCP\config.json` → `ADMCP__*` ortam değişkenleri (sonraki öncekini ezer).
+Repoda yalnızca örnek config bulunur; ortama özel dosyalar (`appsettings.local.json`, lab domain adları, IP'ler) `.gitignore` ile dışarıda tutulur.
+
+```jsonc
+{
+  "ActiveDirectoryMCP": {
+    "Mode": "ReadOnly",                 // ReadOnly | ReadWrite
+    "Domains": [                        // boşsa makinenin kendi domain'i + DC locator
+      { "Name": "corp",  "Server": null, "Default": true },
+      { "Name": "child", "Server": "dc01.child.corp.example" }
+    ],
+    "SearchBase": null,
+    "Limits": {
+      "MaxResults": 200,
+      "MaxGroupMembers": 1000,
+      "CommandTimeoutSeconds": 60
+    },
+    "Audit": { "Path": "%LOCALAPPDATA%\\ActiveDirectoryMCP\\audit" }
+  }
+}
+```
+
+### 5.4 Ortam bilgisi
+Ayrı bir CLI modu yoktur. `admcp://config/effective` resource'u etkin modu, domain profillerini, pinlenmiş DC'leri, çalışan kimliği ve AD/GroupPolicy modül durumunu döner; ortam hataları (modül yok, ADWS'ye erişilemiyor) tool sonucunda anlaşılır hata olarak görünür.
+
+---
+
+## 6. Güvenlik yaklaşımı
+
+### 6.1 Temel ilke ve kabul edilen risk
+ActiveDirectoryMCP bir **güvenlik sınırı değildir**. Admin onu kendi yetkili hesabıyla, riskleri bilerek çalıştırır; yapabildiği her şeyi AD ACL'leri belirler. Aynı oturumda shell erişimi olan bir ajan (ör. Claude Code) MCP'yi atlayıp AD'ye veya config dosyasına doğrudan erişebilir; bu risk kabul edildi (2026-11-29). Okuma kısıtı, Tier-0 koruması ve benzeri kararlar MCP'de yoktur (§2 #13–14).
+
+### 6.2 Kalan mekanizmalar (karar değil, güvenli kullanım için)
+| Konu | Mekanizma |
+|---|---|
+| LLM hatası / halüsinasyon | `dryRun`, istemcinin tool onayı, sonuçta önceki/sonraki değerler, `ad_rollback_change`, varsayılan ReadOnly |
+| Bağlam taşırma / DoS | Sonuç limitleri, cursor ile sayfalama, zaman aşımı |
+| PowerShell/LDAP injection | `AddCommand/AddParameter`, cmdlet allowlist, kurulan filtrelerde RFC 4515 escape |
+| AD verisi üzerinden prompt injection | Serbest metin attribute'ları (`description`, `info`, `comment`…) veri olarak döner; tool açıklamaları bunun talimat olmadığını belirtir. Karar yine kullanıcının AI'ında |
+| Tedarik zinciri | Yalnızca kaynak kod dağıtımı; merkezi paket yönetimi; GitLab'a taşınınca bağımlılık ve SAST taraması (§12) |
+
+### 6.3 Edit akışı
+Her edit tool'u:
+1. Hedefi `identity` ile çözer ve pinlenmiş DC'den ilgili attribute'ların **önceki** halini okur.
+2. `dryRun=true` ise yalnızca önceki hal ile istenen hali döner, AD'ye dokunmaz.
+3. Değilse değişikliği uygular, **sonraki** hali okur, `changeId` üretir.
+4. Hedefin GUID'ini, işlem türünü ve önceki/sonraki değerleri değişiklik kaydına yazar; aynı bilgiyi tool sonucunda döner.
+
+### 6.4 Rollback
+`ad_rollback_change(changeId, dryRun, force)` değişiklik kaydından ters işlemi üretir ve normal bir edit gibi uygular (kendi `changeId`'siyle, orijinale bağlı olarak kaydedilir). Hedef GUID ile bulunur; araya giren taşıma/yeniden adlandırma rollback'i bozmaz.
+
+| Orijinal işlem | Ters işlem |
+|---|---|
+| Attribute değişikliği | Önceki değerler geri yazılır (önce yoksa attribute temizlenir) |
+| Nesne oluşturma | Oluşturulan nesne silinir |
+| Silme | Recycle Bin'den geri yüklenir (Recycle Bin kapalıysa geri alınamaz) |
+| Geri yükleme | Nesne yeniden silinir |
+| Taşıma / yeniden adlandırma | Eski konuma / ada döner |
+| Grup üyeliği ekleme / çıkarma | Ters yönde çıkarma / ekleme |
+| Enable / disable, son kullanma tarihi | Önceki duruma döner |
+| Unlock, parola sıfırlama | **Geri alınamaz** (eski kilit/parola bilinmez); tool bunu açıkça bildirir |
+
+Hedefin şu anki hali kayıttaki "sonraki" halden farklıysa (değişiklikten sonra başka biri değiştirmiş), rollback uygulamaz; farkı döner. `force=true` ile yine de uygulanır. Bu bir yetki kararı değil, veri tutarlılığı kontrolüdür.
+
+### 6.5 Parola sıfırlama
+`ad_reset_password` verilen parolayı kullanır; verilmezse kriptografik rastgele üretir ve **sonuçta döner**. "Sonraki oturumda değiştir" opsiyoneldir.
+
+### 6.6 Değişiklik kaydı ve audit
+- `%LOCALAPPDATA%\ActiveDirectoryMCP\audit\audit-YYYYMMDD.jsonl`: zaman, Windows kimliği, tool, argümanlar, sonuç özeti, `changeId`, hedef GUID, önceki/sonraki değerler, süre, hata. Rollback bu kayıtları okur; süreç yeniden başlasa da çalışır.
+- Hash zinciri yok: aynı kullanıcı dosyayı yeniden yazabildiği için kurcalama tespiti sağlamaz. Kalıcı kayıt AD tarafındadır (4738, 4728, 5136…).
+
+### 6.7 Veri gizliliği
+README'de açıkça belirtilecek: Tool çıktıları (parola/LAPS gibi alanlar dahil, istenirse) istemcinin kullandığı LLM sağlayıcısına gider. Bu kullanıcının sorumluluğundadır; MCP maskeleme yapmaz.
+
+---
+
+## 7. Tool kataloğu (v1)
+
+### 7.1 Arama / detay — salt okuma (Faz 1)
+| Tool | Açıklama | Altyapı |
+|---|---|---|
+| `ad_search_objects` | Yapılandırılmış arama (tür, isim, OU, enabled, attribute koşulları) + opsiyonel ham LDAP filtresi, istenen attribute'lar, cursor | `Get-ADObject` |
+| `ad_get_object` | Kimliğe göre herhangi bir nesne, istenen attribute'larla | `Get-ADObject` |
+| `ad_get_user` / `ad_get_computer` / `ad_get_group` | Tür odaklı detay (tipli alanlar) | `Get-ADUser` / `Get-ADComputer` / `Get-ADGroup` |
+| `ad_get_group_members` | Doğrudan veya iç içe üyeler, kendi limitimizle (§5.2) | `Get-ADGroupMember [-Recursive]` |
+| `ad_get_member_of` | Doğrudan + iç içe grup üyelikleri | `Get-ADGroup -LDAPFilter` (matching rule in chain) |
+| `ad_get_ou_tree` | OU hiyerarşisi, nesne sayıları, GPO bağları | `Get-ADOrganizationalUnit` |
+| `ad_get_domain_info` | Domain/forest, fonksiyonel seviye, DC'ler, FSMO, site'lar, trust'lar | `Get-ADDomain`, `Get-ADForest`, `Get-ADDomainController`, `Get-ADTrust` |
+| `ad_get_password_policy` | Varsayılan + FGPP + kullanıcıya uygulanan | `Get-ADDefaultDomainPasswordPolicy`, `Get-ADFineGrainedPasswordPolicy`, `Get-ADUserResultantPasswordPolicy` |
+| `ad_get_object_acl` | DACL; GUID'ler isme çözülmüş (yorum/işaretleme yok) | `Get-ADObject -Properties nTSecurityDescriptor -Server <pinlenmiş DC>` + schema/extended-rights eşleme |
+| `ad_get_attribute_history` | Hangi attribute ne zaman, hangi DC'de değişti | `Get-ADReplicationAttributeMetadata` |
+| `ad_list_gpos` / `ad_get_gpo_report` | GPO listesi, bağlar, ayar özeti | `Get-GPO`, `Get-GPOReport` (veya LDAP + SYSVOL yedeği) |
+| `ad_list_deleted_objects` | AD Recycle Bin içeriği | `Get-ADObject -IncludeDeletedObjects` |
+
+### 7.2 Edit — yalnızca ReadWrite modda (Faz 2)
+Hepsi `dryRun` destekler ve önceki/sonraki değerleri döner (§6.3).
+
+| Tool | Açıklama | Altyapı |
+|---|---|---|
+| `ad_create_user` / `ad_create_group` / `ad_create_ou` | Nesne oluşturma | `New-ADUser`, `New-ADGroup`, `New-ADOrganizationalUnit` |
+| `ad_set_attributes` | Herhangi bir attribute için replace / add / remove / clear | `Set-ADObject` |
+| `ad_set_account_state` | Enable / disable / unlock / son kullanma tarihi | `Enable-ADAccount`, `Disable-ADAccount`, `Unlock-ADAccount`, `Set-ADAccountExpiration` |
+| `ad_reset_password` | Parola sıfırlama (§6.4) | `Set-ADAccountPassword`, `Set-ADUser -ChangePasswordAtLogon` |
+| `ad_set_group_membership` | Üye ekleme/çıkarma | `Add-ADGroupMember`, `Remove-ADGroupMember` |
+| `ad_move_object` / `ad_rename_object` | Taşıma, yeniden adlandırma | `Move-ADObject`, `Rename-ADObject` |
+| `ad_delete_object` | Silme (konteynerler için açık `recursive` parametresi) | `Remove-ADObject` |
+| `ad_restore_object` | Recycle Bin'den geri yükleme | `Restore-ADObject` |
+| `ad_rollback_change` | MCP'nin yaptığı bir değişikliği geri alma (§6.4) | değişiklik kaydı + yukarıdaki cmdlet'ler |
+| `ad_list_changes` | Bu makinedeki değişiklik kayıtları (önceki/sonraki değerler, rollback durumu) | yerel değişiklik kaydı |
+
+### 7.3 Resources
+- `admcp://config/effective` (§5.4), `admcp://changes/{changeId}`
+
+---
+
+## 8. Güvenlik kontrolleri kataloğu — kaldırıldı (2026-11-29)
+
+v0.2'deki kontrol kataloğu (KRB/DEL/PRIV/ACCT/DOM/ACL/GPO/PKI) ve mitigation fazı plandan çıkarıldı. Tespit ve düzeltme kararları kullanıcının AI'ının işidir; gerekli veriyi §7.1 tool'ları sağlar, düzeltmeleri §7.2 tool'ları yapar.
+
+---
+
+## 9. Lab ortamı
+
+**Mevcut lab kullanılacak.** Elimizde olanlar: birden fazla domain/forest (iki yönlü forest trust dahil), zafiyetli nesne oluşturma izni, ActiveDirectoryMCP'ye ayrılmış bir yönetim sunucusu. AD CS yok.
+
+İş akışı (2026-11-29'da güncellendi):
+- **Geliştirme makinesi (T3; Windows Server 2019, .NET 10 SDK):** Kod yazma, derleme, birim testler. Domain üyesi değil ve lab ağına doğrudan yolu yok; AD'ye karşı çalıştırma burada yapılmaz.
+- **Lab yönetim makinesi (ActiveDirectoryMCP'ye ayrılmış yönetici sunucusu, 2026-11-29'da kuruldu):** Lab domain'ine üye; RSAT AD + GPMC + DNS, Node LTS, Git ve Claude Code kurulu. İki ağa bağlı: lab ağı (DC trafiği) ve geliştirme makinesinin LAN'ı (internet ve yönetim). LAN tarafında gelen RDP/WinRM/SMB yalnızca geliştirme makinesinden kabul edilir; IP forwarding kapalı; lab adları NRPT ile lab DNS'inden çözülür. Gerçek hedef senaryonun aynısıdır: admin kendi kimliğiyle, MCP istemcisi ve ActiveDirectoryMCP aynı makinede.
+- Geliştirme makinesinden erişim: WinRM, makinede tanımlı run-as uç noktası üzerinden (komutlar lab admin kimliği ve Kerberos ile çalışır, double-hop sorunu yok). Paket bu oturumla kopyalanır, entegrasyon testleri böyle tetiklenir. Uçtan uca testler RDP oturumunda Claude Code ile yapılır.
+- Diğer lab makinelerine (DC'ler, başka ürünün collector sunucusu) yalnızca vCenter guest operations ile ulaşılır.
+- Lab makinelerinde yalnızca Windows PowerShell 5.1 var; .NET runtime ve PowerShell 7 yok. Paket bu yüzden self-contained publish edilir (Faz 0 spike 3).
+- Lab başka bir ürünün canlı testleriyle paylaşılıyor: yazma testleri yalnızca kendi test OU'sunda yapılır; sunucu, ağ ve servis ayarlarına dokunulmaz.
+- **Snapshot'a dönülmez:** Çok DC'li domain'de tek DC'yi geri almak değişiklikleri geri getirmez (diğer DC'den yeniden replike olur), hepsini birden geri almak paylaşılan lab'ı bozar; tombstone lifetime kısa olduğu için eski DC snapshot'ı da kullanılamaz. Temizlik OU tabanlıdır.
+- Lab'a özgü adlar, IP'ler ve kimlik referansları repoya girmez; yerel, commit edilmeyen notlarda tutulur.
+
+Faz 0'da lab'da hazırlanacaklar:
+
+| Hazırlık | Amaç |
+|---|---|
+| Test OU'su (örn. `OU=ActiveDirectoryMCP-Test`) | Seed ve edit testleri yalnızca bu alt ağaçta yapılır |
+| 3 test hesabı: standart kullanıcı, test OU'suna delege edilmiş helpdesk, lab domain admin'i | AD ACL'lerinin MCP üzerinden doğru uygulandığını (yetkisiz işlemin AD hatasıyla döndüğünü) görmek |
+| `tests/lab/Seed-Lab.ps1` | Test OU'sunda kullanıcılar, iç içe gruplar, limitimizi aşan büyük grup, forest'lar arası (FSP) üyelik, silinmiş nesneler ve çeşitli attribute'larla test verisi oluşturur; `-Cleanup` ile kendi OU'sunu siler |
+
+`Seed-Lab.ps1` açık kaynak repoda yer alacağı için yanlış ortamda çalıştırılmaya karşı korumalı olacak: hedef domain adını `-LabDomain` ile açıkça isteyecek, yalnızca test OU'sunda çalışacak ve domain seviyesindeki ayarları ayrı bir `-IncludeDomainSettings` anahtarı olmadan değiştirmeyecek.
+
+---
+
+## 10. Test stratejisi
+- **Birim (AD gerektirmez):** Sahte executor ile parametre bağlama, kimlik çözme, limitler, `dryRun` farkı, önceki/sonraki okuma, değişiklik kaydı, her işlem türü için ters işlem üretimi ve çakışma (`force`) davranışı, DTO eşleme, hata eşleme, RFC 4515 escape.
+- **Entegrasyon (lab):** Her tool test OU'sundaki seed verisine karşı; her edit uygulanıp `ad_rollback_change` ile geri alınabiliyor mu; silme + geri yükleme; büyük grup ve FSP davranışı; yetkisiz hesapla AD hatasının doğru dönmesi.
+- **Protokol:** MCP Inspector (`npx @modelcontextprotocol/inspector`), ardından gerçek istemciler (yönetim sunucusunda Claude Code).
+- **CI:** Şimdilik yerelde `dotnet build` + `dotnet test`. GitLab'a taşındıktan sonra GitLab CI (Windows runner): build + birim testler (AD yok), SAST, Dependency Scanning.
+- **Çoklu domain:** Child domain ve forest trust senaryoları lab'da test edilir (GC araması, `domain` parametresi, trust bilgisi).
+
+---
+
+## 11. Fazlar
+
+| Faz | İçerik | Bitti sayılma kriteri |
+|---|---|---|
+| **0 — Repo + lab hazırlığı + spike'lar** | Git deposu ve açık kaynak iskeleti (§12). Lab hazırlığı (§9). Spike'lar: (1) .NET 10 + `ModelContextProtocol` 2.x stdio "hello" tool'u Inspector'da ve Claude Code'da görünüyor; (2) `Microsoft.PowerShell.SDK` 7.6 runspace'inde `ActiveDirectory` ve `GroupPolicy` yükleniyor, `NoLanguage` modu, `Get-ADGroupMember -Recursive` büyük grup/FSP davranışı ve `nTSecurityDescriptor` okuması denendi; (3) self-contained publish → yönetim sunucusunda (.NET yok) çalışıyor, single-file dahil | `docs/spikes.md`'de her spike için sonuç ve go/no-go |
+| **1 — Arama/detay çekirdeği** | Solution iskeleti, config, stderr loglama, audit log, executor, DTO eşleme, §7.1 tool'ları, `admcp://config/effective`, birim testler | Yönetim sunucusunda Claude Code'dan tüm §7.1 tool'ları çalışıyor, testler yeşil |
+| **2 — Edit + rollback** | Edit katmanı (§6.3), değişiklik kaydı, rollback (§6.4), §7.2 tool'ları, `admcp://changes` | Her edit tool'u lab'da uygulanıp `ad_rollback_change` ile geri alınabiliyor; silme + geri yükleme çalışıyor; testler yeşil |
+| **3 — README** | Kaynaktan derleme ve self-contained publish, istemci config örnekleri (Claude Desktop, Claude Code, VS Code, Cursor), konfigürasyon ve tool referansı, verinin LLM sağlayıcısına gittiği notu | Temiz bir makinede README'deki adımlarla kaynaktan derleyip kurulum |
+
+---
+
+## 12. Açık kaynak ve dağıtım
+
+### 12.1 Repo iskeleti (Faz 0)
+- `LICENSE` (Apache-2.0) + `NOTICE`, `README.md`.
+- **`SECURITY.md`:** Zafiyet bildirimi gizli kanaldan (GitLab'a taşınınca confidential issue); açık issue ile değil.
+- `.gitignore`, `.gitattributes` (ortama özel config, audit çıktıları, lab değerleri), `.editorconfig`, `global.json` (.NET 10 SDK), `Directory.Build.props` (nullable, warnings-as-errors, deterministic build), merkezi paket yönetimi (`Directory.Packages.props`).
+
+### 12.2 Tedarik zinciri
+Şimdilik yerel git (`main`). GitLab'a taşındıktan sonra:
+- `main` protected branch: merge request zorunlu, pipeline yeşil olmadan merge yok.
+- Dependency Scanning (NuGet), SAST, Secret Detection.
+- CI imajları ve include edilen şablonlar sabit sürümle pinlenir; job yetkileri en düşük düzeyde.
+
+### 12.3 Sürümler
+- **Binary dağıtılmaz, kod imzalama yok** (2026-11-29). `vX.Y.Z` tag'i → GitLab Release: kaynak arşivleri + sürüm notları.
+- Kullanıcı README'deki adımla kendisi derler: `dotnet publish -c Release -r win-x64 --self-contained` (yönetim makinesinde .NET gerekmez).
+- CI her commit'te derleyip testleri çalıştırır; ürettiği çıktılar yalnızca doğrulama içindir, yayımlanmaz.
+- Website yoktur; doküman README'dir (§2 #1).
+
+---
+
+## 13. Açık sorular
+1. **Trust'ı olmayan forest:** Kimlik bilgisi saklanmadığı için adminin Kerberos bileti orada geçersiz. **Öneri (onay bekliyor):** o forest için ayrı kurulum — o forest'ta admin oturumu açılabilen ayrı bir yönetim makinesinde ayrı MCP istemcisi + ActiveDirectoryMCP. Kod değişikliği yok, README'de belgelenir. Trust'lı forest'lar tek kurulumla çalışır (lab'da doğrulandı).
+
+### Cevaplanan sorular
+- Proje adı → ActiveDirectoryMCP; versiyon kontrolü önce yerel git, sonra GitLab (2026-11-29)
+- Dil → tool açıklamaları ve çıktılar tamamen İngilizce; README İngilizce (§2 #19)
+- Açık kaynak → Apache-2.0 (§2 #9)
+- Lab → mevcut lab; AD CS yok, çoklu domain/forest var (§9)
+- Geliştirme makinesi → T3; .NET 10 SDK (10.0.403) kurulu. Lab yönetim makinesi ayrı, ActiveDirectoryMCP'ye ayrılmış sunucu (§9)
+- Kod imzalama → yok; yalnızca kaynak kod dağıtılır (§2 #10, §12.3)
+- Parola sıfırlama teslimi → parola tool sonucunda döner (§6.5)
+- Website → yok; doküman README (§2 #1)
+- MCP'nin rolü, okuma kısıtı, edit akışı, silme, kapsam, rollback → §2 #13–18 (2026-11-29)

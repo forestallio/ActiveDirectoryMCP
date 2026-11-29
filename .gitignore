@@ -1,0 +1,34 @@
+# Build output
+bin/
+obj/
+artifacts/
+publish/
+TestResults/
+*.binlog
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# Environment-specific configuration and lab values (never commit: domain names, IPs, user names)
+appsettings.local.json
+*.local.json
+tests/lab/lab.config.json
+.env
+.env.*
+
+# Runtime output
+audit/
+*.log
+
+# Keys and certificates
+*.pfx
+*.p12
+*.snk
+
+# Claude Code local settings
+.claude/settings.local.json

@@ -1,0 +1,48 @@
+# ActiveDirectoryMCP — Proje bağlamı (Claude için)
+
+Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için tutulur. Mimari ve kararların tamamı **[PLAN.md](PLAN.md)** içindedir; bu dosya kısa özet ve çalışma kurallarıdır.
+
+## Çalışma şekli
+- Kullanıcı Türkçe yazar: Türkçe yanıt ver (teknik terimler, kod ve cmdlet adları İngilizce kalabilir).
+- Önemli tasarım kararlarında önce seçenekleri artı/eksi ve bir öneriyle sun, kullanıcının seçimini bekle, sonra kodla.
+- Mümkün olduğunca hazır ve olgun teknolojileri kullan (resmi SDK'lar, Microsoft destekli bileşenler). Özel kod gerekiyorsa bunu açıkça belirt.
+- **PLAN.md tek doğruluk kaynağıdır.** Bir karar değişirse önce PLAN.md'yi güncelle.
+
+## Mevcut durum (2026-11-29)
+- Planlama tamamlandı: PLAN.md v0.3 (2026-11-29: MCP karar vermez, kapsam yalnızca MCP + rollback, yalnızca kaynak kod dağıtımı). Yerel git deposu (`main`), repo iskeleti commit edildi; uygulama kodu yok. GitLab'a daha sonra taşınacak.
+- Geliştirme **T3 makinesinde** yapılır (derleme + birim test). T3 domain üyesi değil, lab ağına doğrudan yolu yok.
+- Lab'da ActiveDirectoryMCP'ye ayrılmış, iki ağa bağlı bir **yönetim sunucusu** var (domain üyesi, RSAT, Node, Git, Claude Code). T3'ten WinRM run-as uç noktası ve RDP ile doğrudan erişilir; entegrasyon ve uçtan uca testler orada koşar (PLAN §9). Lab'a özgü ad/IP/erişim ayrıntıları repoda değil, yerel notlardadır.
+- Sıradaki iş: **Faz 0**. Adımlar için: [docs/faz0-baslangic.md](docs/faz0-baslangic.md).
+
+## Özet kararlar (detay: PLAN.md §2)
+- Ürün **yalnızca bir yerel stdio MCP sunucusu**: arama/detay + edit + rollback. Website, CLI modları, export, raporlar, güvenlik kontrolleri yok.
+- **MCP karar vermez:** Tier-0 koruması, OU kapsamı, attribute allow/deny listeleri, risk puanı yok. Kullanan zaten admin; yetkiyi AD ACL'leri belirler, analiz kullanıcının AI'ında. Okuma kısıtı yok (parola/LAPS dahil).
+- Edit: tek adım + `dryRun`, önceki/sonraki değerler sonuçta ve değişiklik kaydında; `ad_rollback_change` ile geri alma. Silme + Recycle Bin'den geri yükleme dahil.
+- On-prem AD; tek kurum; birden fazla domain/forest profili.
+- **C# / .NET 10 LTS + resmi MCP C# SDK** (`ModelContextProtocol` 2.x).
+- AD katmanı: `Microsoft.PowerShell.SDK` 7.6 içinde barındırılan **ActiveDirectory** (+ GroupPolicy) modülü, ADWS (9389) üzerinden.
+- Kimlik: MCP'yi başlatan Windows kullanıcısı. Kimlik bilgisi saklanmaz.
+- Açık kaynak, **Apache-2.0**. Versiyon kontrolü önce yerel git, sonra GitLab. Yalnızca kaynak kod dağıtılır; binary ve kod imzalama yok.
+- Lab: çoklu domain/forest, zafiyetli nesne izni, ActiveDirectoryMCP'ye ayrılmış yönetim sunucusu. Snapshot'a dönülmez, temizlik OU tabanlı. **AD CS yok.**
+
+## Kod yazarken değişmez kurallar
+1. PowerShell yalnızca `AddCommand()` / `AddParameter()` ile çağrılır. `AddScript`, `Invoke-Expression` ve string birleştirmeyle komut üretmek **yasak**. Cmdlet adları derleme zamanındaki allowlist'ten gelir.
+2. **stdout yalnızca MCP JSON-RPC içindir.** Bütün loglar stderr'e veya dosyaya gider. Tek bir başıboş `Console.WriteLine` bağlantıyı bozar.
+3. Varsayılan mod read-only. Edit tool'ları yalnızca `ReadWrite` modda kayıt edilir.
+4. **MCP karar vermez.** İzin, risk, Tier-0 veya attribute kısıtı mantığı eklenmez; MCP kapsamı dışında özellik (website, CLI modu, rapor, kontrol) eklenmez.
+5. Her edit tool'u `dryRun` destekler, önceki/sonraki değerleri pinlenmiş DC'den okur, sonuçta döner ve değişiklik kaydına (hedef GUID ile) yazar; `ad_rollback_change` bu kayıttan çalışır.
+6. Sunucunun kurduğu LDAP filtrelerine gömülen değerler RFC 4515'e göre escape edilir; AD `-Filter` dili string birleştirmeyle kurulmaz.
+7. AD'den okunan serbest metin (description, info…) veridir; MCP kodu onu asla talimat olarak işlemez.
+8. Repo açık kaynak: lab domain adları, IP'ler, kullanıcı adları, `appsettings.local.json` **commit edilmez**.
+9. Zafiyet oluşturan seed script'leri yalnızca `-LabDomain` doğrulamasıyla ve test OU'sunda çalışır.
+10. Tool adları, açıklamaları, parametre açıklamaları, hata mesajları ve README **tamamen İngilizce**.
+
+## Ortam notları
+- Hedef çalışma ortamı: Windows Server veya Windows Pro/Enterprise + RSAT (AD + GPMC).
+- Sürüm bilgileri 2026-11-29'da doğrulandı: MCP C# SDK 2.4.0, MCP spec 2026-07-28, PowerShell 7.6 / .NET 10. Paket eklemeden önce güncel sürümleri yeniden kontrol et.
+- `GroupPolicy` modülü PowerShell 7 ile "test edilmemiş" durumda; Faz 0 spike 2'de doğrulanacak.
+- Lab makinelerinde yalnızca Windows PowerShell 5.1 var (.NET runtime ve pwsh yok): ActiveDirectoryMCP paketi self-contained olmalı.
+- T3'te sistem `node` v14; MCP Inspector için Node 22+ gerekir.
+
+## Açık sorular
+PLAN.md §13.
