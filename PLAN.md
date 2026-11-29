@@ -123,7 +123,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 
 ### 5.1 PowerShell yürütme katmanı
 - `IAdCommandExecutor` arayüzü → testlerde sahte implementasyon, üretimde `SerialRunspaceExecutor`.
-- **Tek runspace, seri yürütme** (kuyruk). Paralel runspace'lerde AD modülü ADWS "invalid enumeration context" / bağlantı hataları verdi; tek runspace'te 40/40 başarılı, çağrı başına ~20 ms (Faz 0 spike 2, `docs/spikes.md`).
+- **Tek runspace, seri yürütme** (kuyruk). Paralel runspace'lerde AD modülü ADWS "invalid enumeration context" / bağlantı hataları verdi; tek runspace'te 40/40 başarılı, çağrı başına ~20 ms (Faz 0 spike 2, `docs/spikes.md`). Kök neden modülün süreç genelindeki statik oturum önbelleği (`ADSessionCache`); 4 ayrı süreç aynı anda 1200/1200 başarılı. DLL'i C#'tan doğrudan kullanmak bunu çözmez (aynı statik durum, internal API). Paralellik gerekirse tek runspace'li worker süreçler `IAdCommandExecutor` arkasına eklenir.
 - `InitialSessionState.CreateDefault2()` + `ImportPSModule("ActiveDirectory")`. SDK yerleşik modül manifestlerini `runtimes\win\lib\net10.0\Modules` altına koyar; publish sırasında `$PSHOME\Modules`'a (uygulama dizini) kopyalanır. `GroupPolicy` `-SkipEditionCheck` ile .NET 10 içine native yüklenir (compat proxy yerine; 20–60 ms, `Get-GPO`/`Get-GPOReport` çalışıyor).
 - `ADPS_LoadDefaultDrive=0`: AD modülü `AD:` sürücüsünü kurmaz (kullanılmıyor; import'u ve ilk çağrıyı hızlandırır).
 - Runspace `NoLanguage` modunda çalışır; AD ve GroupPolicy (`-SkipEditionCheck`) bu modda çalışıyor (spike 2).
@@ -144,7 +144,7 @@ Yetkiyi yalnızca AD ACL'leri belirler.
 - `attributes` parametresi: istenen attribute'lar aynen döner (kısıt yok, §2 #14). Varsayılan küçük bir set; `*` açıkça istenebilir.
 - Çıktı bütçesi: varsayılan 50 sonuç, üst sınır config'te; fazlası için cursor (kısa ömürlü sunucu tarafı önbellek).
 - Ham LDAP filtresi `ad_search_objects`'te serbestçe kabul edilir (uzunluk limiti dışında). Sunucunun kendi kurduğu filtrelere gömülen değerler (ör. isim araması) RFC 4515'e göre escape edilir; AD modülünün `-Filter` dili string birleştirmeyle kurulmaz. Bu bir yetki kontrolü değil, doğruluk kuralıdır.
-- Grup üyeleri: `Get-ADGroupMember -Recursive` + **kendi sonuç limitimiz** (`maxResults`). Spike 2: forest'lar arası FSP üyeliği olan gruplarda hata yok; `-Recursive` yalnızca yaprak üyeleri döner ve well-known SID FSP'lerini (Authenticated Users vb.) atlar — tool açıklamasında belirtilir. ADWS'nin büyük gruplardaki (varsayılan 5000 üye) davranışı lab seed'iyle doğrulanacak; hata olursa anlaşılır tool hatası döner.
+- Grup üyeleri: **yöntem kararı bekliyor (§13 #1).** Spike 2: `Get-ADGroupMember` (direkt ve `-Recursive`) 5000 üye üstünde "size limit exceeded" ile tamamen düşüyor, kısmi sonuç yok; birincil grup üyelerini de saydığı için 5000+ kullanıcılı domain'de Domain Users için de düşüyor. `member` attribute'u ve `(memberOf:1.2.840.113556.1.4.1941:=<DN>)` 5100 üyede çalışıyor.
 
 ### 5.3 Konfigürasyon
 `appsettings.json` (exe yanında) → `%APPDATA%\ActiveDirectoryMCP\config.json` → `ADMCP__*` ortam değişkenleri (sonraki öncekini ezer).
@@ -336,7 +336,10 @@ Faz 0'da lab'da hazırlanacaklar:
 ---
 
 ## 13. Açık sorular
-Şu an açık soru yok.
+1. **Grup üyeleri yöntemi** (`ad_get_group_members`, `ad_get_member_of`; spike 2 "Büyük gruplar"):
+   - **A.** `Get-ADGroupMember` kalır; 5000 üstünde anlaşılır hata döner. Basit, ama büyük gruplar ve 5000+ kullanıcılı domain'de Domain Users okunamaz.
+   - **B. (öneri)** Direkt üyeler: grubun `member` attribute'u + `(primaryGroupID=<RID>)`; iç içe üyeler: `(memberOf:1.2.840.113556.1.4.1941:=<DN>)` + iç içe grupların birincil grup üyeleri. Her boyutta çalışır, limit (`ResultSetSize`) ve istenen attribute'lar doğrudan uygulanır, hızlı (5100 üye ~0,4 sn). Ara gruplar sonuçta `objectClass` ile işaretli döner. Az miktar özel kod; tüm sorgular yine AD modülü cmdlet'leriyle.
+   - **C.** Önce `Get-ADGroupMember`, size-limit hatasında B'ye düşmek. İki farklı sonuç semantiği, daha karmaşık.
 
 ### Cevaplanan sorular
 - Trust'ı olmayan forest → ayrı kurulum: o forest'ta admin oturumu açılabilen ayrı bir yönetim makinesinde ayrı MCP istemcisi + ActiveDirectoryMCP. Kod değişikliği yok, README'de belgelenir (Faz 3). Trust'lı forest'lar tek kurulumla çalışır (lab'da doğrulandı) (2026-11-29)

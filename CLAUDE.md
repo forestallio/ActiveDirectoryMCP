@@ -12,7 +12,7 @@ Bu dosya, projede çalışan Claude oturumlarının bağlamı kaybetmemesi için
 - Planlama tamamlandı: PLAN.md v0.3 (2026-11-29: MCP karar vermez, kapsam yalnızca MCP + rollback, yalnızca kaynak kod dağıtımı). Yerel git deposu (`main`), repo iskeleti commit edildi; uygulama kodu yok. GitLab'a daha sonra taşınacak.
 - Geliştirme **T3 makinesinde** yapılır (derleme + birim test). T3 domain üyesi değil, lab ağına doğrudan yolu yok.
 - Lab'da ActiveDirectoryMCP'ye ayrılmış, iki ağa bağlı bir **yönetim sunucusu** var (domain üyesi, RSAT, Node, Git, Claude Code). T3'ten WinRM run-as uç noktası ve RDP ile doğrudan erişilir; entegrasyon ve uçtan uca testler orada koşar (PLAN §9). Lab'a özgü ad/IP/erişim ayrıntıları repoda değil, yerel notlardadır.
-- Faz 0 spike 1–3 tamamlandı (GO): sonuçlar [docs/spikes.md](docs/spikes.md). Sıradaki: lab hazırlığı (test OU, test hesapları, `Seed-Lab.ps1`) ve >5000 üyeli grup testi; sonra Faz 1. Adımlar: [docs/faz0-baslangic.md](docs/faz0-baslangic.md).
+- Faz 0 tamamlandı: spike 1–3 GO ([docs/spikes.md](docs/spikes.md)), lab seed'i (`tests/lab/Seed-Lab.ps1`) kuruldu. Açık karar: grup üyeleri yöntemi (PLAN §13 #1). Sıradaki: Faz 1 (arama/detay çekirdeği).
 
 ## Özet kararlar (detay: PLAN.md §2)
 - Ürün **yalnızca bir yerel stdio MCP sunucusu**: arama/detay + edit + rollback. Website, CLI modları, export, raporlar, güvenlik kontrolleri yok.

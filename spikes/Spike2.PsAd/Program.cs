@@ -13,6 +13,70 @@ using Microsoft.PowerShell;
 
 var extraDomains = ArgValue(args, "--domains")?.Split(',', StringSplitOptions.RemoveEmptyEntries) ?? [];
 
+if (args.Contains("--group-test"))
+{
+    // Membership retrieval options for one or more groups (e.g. a group larger than the ADWS 5000-member limit).
+    Environment.SetEnvironmentVariable("ADPS_LoadDefaultDrive", "0");
+    var gIss = InitialSessionState.CreateDefault();
+    gIss.ExecutionPolicy = ExecutionPolicy.Bypass;
+    gIss.ImportPSModule("ActiveDirectory");
+    using var gRs = RunspaceFactory.CreateRunspace(gIss);
+    gRs.Open();
+    var gDc = Run(gRs, "Get-ADDomainController", ("Discover", null), ("Service", "ADWS")).Output.Select(o => FirstValue(Prop(o, "HostName"))).FirstOrDefault();
+    var groups = (ArgValue(args, "--group-test") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
+    var rows = groups.Select(g =>
+    {
+        var grp = Run(gRs, "Get-ADGroup", ("Identity", g), ("Properties", new[] { "member" }), ("Server", gDc));
+        var groupDn = grp.Output.Select(o => Prop(o, "DistinguishedName")?.ToString()).FirstOrDefault();
+        var memberAttr = grp.Output.Select(o => (Prop(o, "member") as IEnumerable)?.Cast<object>().Count()).FirstOrDefault();
+        var direct = Run(gRs, "Get-ADGroupMember", ("Identity", g), ("Server", gDc));
+        var recursive = Run(gRs, "Get-ADGroupMember", ("Identity", g), ("Recursive", null), ("Server", gDc));
+        var chain = Run(gRs, "Get-ADObject", ("LDAPFilter", $"(memberOf:1.2.840.113556.1.4.1941:={groupDn})"), ("Server", gDc));
+        return new
+        {
+            Group = g,
+            MemberAttribute = new { Count = memberAttr, grp.Ms, grp.Errors },
+            GetADGroupMember = new { Count = direct.Output.Count, direct.Ms, direct.Errors },
+            GetADGroupMemberRecursive = new { Count = recursive.Output.Count, recursive.Ms, recursive.Errors },
+            MatchingRuleInChain = new { Count = chain.Output.Count, chain.Ms, chain.Errors },
+        };
+    }).ToList();
+    Console.Out.WriteLine(JsonSerializer.Serialize(new { Dc = gDc, Groups = rows }, new JsonSerializerOptions { WriteIndented = true }));
+    return 0;
+}
+
+if (args.Contains("--serial-burst"))
+{
+    // One runspace, N sequential calls. Several processes run this at the same time to separate
+    // in-process shared state from server-side (ADWS) limits.
+    var n = int.Parse(ArgValue(args, "--serial-burst") ?? "100", System.Globalization.CultureInfo.InvariantCulture);
+    Environment.SetEnvironmentVariable("ADPS_LoadDefaultDrive", "0");
+    var bIss = InitialSessionState.CreateDefault();
+    bIss.ExecutionPolicy = ExecutionPolicy.Bypass;
+    bIss.ImportPSModule("ActiveDirectory");
+    using var bRs = RunspaceFactory.CreateRunspace(bIss);
+    bRs.Open();
+    var bTimer = Stopwatch.StartNew();
+    var outcomes = new List<string>();
+    for (var i = 0; i < n; i++)
+    {
+        var r = i % 2 == 0
+            ? Run(bRs, "Get-ADDomain")
+            : Run(bRs, "Get-ADUser", ("LDAPFilter", "(objectClass=user)"), ("ResultSetSize", 20));
+        outcomes.Add(r.Errors.Count == 0 ? "ok" : string.Join(" | ", r.Errors));
+    }
+
+    Console.Out.WriteLine(JsonSerializer.Serialize(new
+    {
+        Environment.ProcessId,
+        Calls = n,
+        TotalMs = bTimer.ElapsedMilliseconds,
+        Ok = outcomes.Count(o => o == "ok"),
+        Failures = outcomes.Where(o => o != "ok").GroupBy(o => o).Select(g => $"{g.Count()}x {g.Key}").ToList(),
+    }));
+    return 0;
+}
+
 if (args.Contains("--pool-test"))
 {
     // 40 Get-ADDomain + Get-ADUser calls per scenario; counts ADWS failures under parallel runspaces.

@@ -24,12 +24,18 @@ PLAN.md §12.1'e göre:
 - `global.json`, `Directory.Build.props`, `Directory.Packages.props` (paket sürümleri spike'larda, güncel sürüm kontrol edilerek eklenir)
 - GitLab'a push edilmeden önce lab'a özel bilgi kalmadığı kontrol edilir.
 
-## 3. Lab hazırlığı
+## 3. Lab hazırlığı (tamamlandı, 2026-11-29)
 
 PLAN.md §9'a göre:
-- [ ] Test OU'su (örn. `OU=ActiveDirectoryMCP-Test`)
-- [ ] Test hesapları: standart kullanıcı, test OU'suna delege edilmiş helpdesk, lab domain admin'i
-- [ ] `tests/lab/Seed-Lab.ps1`: test verisi (iç içe gruplar, limiti aşan büyük grup, forest'lar arası FSP üyeliği, silinmiş nesneler); `-Cleanup` ile kendi OU'sunu siler. DC snapshot'ına dönülmez.
+- [x] Test OU'su `OU=ActiveDirectoryMCP-Test`
+- [x] Test hesapları: `admcp-user` (standart), `admcp-helpdesk` (test OU'suna GenericAll), `admcp-admin` (Domain Admins)
+- [x] `tests/lab/Seed-Lab.ps1`: kullanıcılar, iç içe gruplar, 5100 üyeli büyük grup, forest'lar arası FSP üyeliği, bilgisayarlar, contact'lar, silinmiş nesneler. İdempotent; `-Cleanup` kendi OU'sunu siler. DC snapshot'ına dönülmez.
+
+```powershell
+# Yönetim sunucusunda, lab domain admin'i olarak:
+.\tests\lab\Seed-Lab.ps1 -LabDomain <lab-domain> -TestAccountPassword (Read-Host -AsSecureString) -ForeignMember <trusted-domain>\<sam>
+.\tests\lab\Seed-Lab.ps1 -LabDomain <lab-domain> -Cleanup
+```
 
 ## 4. Spike'lar (1–3 tamamlandı, 2026-11-29: GO)
 

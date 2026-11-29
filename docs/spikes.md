@@ -9,7 +9,7 @@ Kod: `spikes/Spike1.McpHello`, `spikes/Spike2.PsAd`. Lab domain adları koda yaz
 | # | Spike | Karar |
 |---|---|---|
 | 1 | stdio MCP "hello" | **GO** |
-| 2 | PowerShell SDK 7.6 + ActiveDirectory/GroupPolicy | **GO** (tek runspace, `-SkipEditionCheck`, Modules kopyası ile) — >5000 üyeli grup davranışı lab seed'iyle test edilecek |
+| 2 | PowerShell SDK 7.6 + ActiveDirectory/GroupPolicy | **GO** (tek runspace, `-SkipEditionCheck`, Modules kopyası ile). `Get-ADGroupMember` 5000 üye üstünde çalışmıyor → grup üyeleri için yöntem kararı (PLAN §13) |
 | 3 | Self-contained publish | **GO** (klasör publish) |
 
 ---
@@ -28,7 +28,7 @@ Kod: `spikes/Spike1.McpHello`, `spikes/Spike2.PsAd`. Lab domain adları koda yaz
 - Child domain ve trust'lı ayrı forest: DC bulma + `Get-ADDomain` çalışıyor. Global Catalog araması (`<root>:3268`) çalışıyor.
 - **`nTSecurityDescriptor`:** `ActiveDirectorySecurity` döner. `PSObject` üzerinden `Access`/`Sddl`/`Owner` **boş** gelir (PowerShell tip verisi uygulanmıyor). `DirectoryObjectSecurity` API'si ile okundu: owner, 57 ACE (47'si object ACE), SDDL. Bu API'ler Windows'a özgü (CA1416) → hedef framework `net10.0-windows`.
 - **Foreign security principal'lar:** Forest'lar arası FSP üyeliği olan gruplarda ve builtin `Users` / `Pre-Windows 2000 Compatible Access` gruplarında `Get-ADGroupMember` (direkt ve `-Recursive`) hata vermedi. `-Recursive` yalnızca yaprak üyeleri döner ve well-known SID FSP'lerini atlar (`Users`: direkt 3 → recursive 1; `Pre-Windows 2000`: 1 → 0). Tool açıklamasında belirtilecek.
-- **>5000 üyeli grup:** henüz test edilmedi; lab seed'i gerekiyor.
+- **>5000 üyeli grup:** aşağıda, "Büyük gruplar" bölümünde.
 
 ### GroupPolicy
 SDK yerleşik modül manifestlerini (`Microsoft.PowerShell.Utility` vb.) `runtimes\win\lib\net10.0\Modules` altına koyuyor; PowerShell bunları `$PSHOME\Modules` (uygulama dizini) altında arıyor.
@@ -57,6 +57,26 @@ Her senaryoda 40 çağrı (`Get-ADDomain` / `Get-ADUser`), iki tur:
 
 Önceki tam çalıştırmalarda da paralel 8 çağrının 2'si aynı hatayla düştü. ActiveDirectory modülü aynı süreçteki paralel runspace'lerde güvenilir değil.
 
+**Kök neden (ek deney):**
+- 4 **ayrı süreç** aynı anda, her biri tek runspace'te 100 çağrı, 3 tur: **1200/1200 başarılı**, süreç başına ~6,4 sn. Aynı anda süreç içi 4'lü pool yine 3/40 hata verdi. ADWS sunucu tarafı eşzamanlılığı kaldırıyor; sorun süreç içi paylaşılan durumda.
+- `Microsoft.ActiveDirectory.Management.dll` (reflection): cmdlet sınıfları `PSCmdlet`'ten türer (PowerShell runtime'ı olmadan çağrılamaz). ADWS istemcisi `internal`; süreç genelinde statik `ADSessionCache._cacheObject`, `ADSessionCache._sessionMap` (`Dictionary`) ve tekil `ADWebServiceStoreAccess._adwsStoreAccess` var. DLL'i PowerShell olmadan C#'tan kullanmak aynı paylaşılan durumu kullanır, desteklenmeyen internal API'lere bağlanır ve RSAT bileşeni olduğu için yeniden dağıtılamaz → paralellik sorununu çözmez.
+- Gerekirse paralellik için doğrulanmış yol: her biri tek runspace çalıştıran **worker süreçler** (`IAdCommandExecutor` arkasında).
+
+### Büyük gruplar
+Lab seed'i (`tests/lab/Seed-Lab.ps1`): 5100 doğrudan üyeli `admcp-g-big`, onu içeren `admcp-g-big-parent`, iç içe küçük gruplar, forest'lar arası üyeli domain local grup.
+
+| Grup | `member` attribute (`Get-ADGroup -Properties member`) | `Get-ADGroupMember` | `-Recursive` | `(memberOf:1.2.840.113556.1.4.1941:=<DN>)` |
+|---|---|---|---|---|
+| 5100 doğrudan üye | ✅ 5100, 309 ms | ❌ "size limit for this request was exceeded" (2,6 sn) | ❌ aynı | ✅ 5100, 422 ms |
+| Büyük grubu içeren grup (2 üye) | ✅ 2 | ✅ 2 | ❌ aynı | ✅ 5102 |
+| İç içe 3 seviye (30 kullanıcı) | ✅ 11 | ✅ 11 | ✅ 30 (yalnız yapraklar) | ✅ 32 (ara gruplar dahil) |
+| Domain local + yabancı forest üyesi | ✅ 2 | ✅ 2 | ✅ 31 | ✅ 34 |
+| Domain Users | 1 | ❌ size limit (5198 `primaryGroupID=513` hesabı sayıldığı için) | — | 1 |
+
+- `Get-ADGroupMember` hata verince kısmi sonuç dönmez; kendi sonuç limitimiz bu durumda işe yaramaz.
+- `Get-ADGroupMember` birincil grup (`primaryGroupID`) üyelerini de döner; `member` attribute'u ve matching-rule-in-chain dönmez. 5000'den fazla kullanıcısı olan her domain'de Domain Users için `Get-ADGroupMember` çalışmaz.
+- Matching-rule-in-chain sayfalı çalışır, `ResultSetSize` ile limit uygulanabilir, istenen attribute'lar tek sorguda gelir; birincil grup üyeleri için ayrıca `(primaryGroupID=<RID>)` sorgusu gerekir (270 ms / 5198 nesne).
+
 ### Sonuç
 - **Tek runspace, seri yürütme** (kuyruk); çağrı başına ~20 ms yeterli.
 - `CreateDefault2()` + yerleşik modüllerin publish'te `$PSHOME\Modules`'a kopyalanması (MSBuild hedefi, `spikes/Spike2.PsAd/Spike2.PsAd.csproj`).
@@ -76,6 +96,8 @@ Her senaryoda 40 çağrı (`Get-ADDomain` / `Get-ADUser`), iki tur:
 - Paket SMB ile 10 sn'de kopyalandı (528 MB).
 - **Öneri:** klasör publish. Single-file gerçek tek dosya olmuyor ya da `%TEMP%`'e açılıyor; kaynaktan kendi derleyen kullanıcı için kazancı yok.
 
-## Açık kalanlar
-- >5000 üyeli grupta `Get-ADGroupMember` davranışı (lab seed'i ile).
-- Lab hazırlığı: test OU'su, test hesapları, `tests/lab/Seed-Lab.ps1`.
+## Lab hazırlığı (tamamlandı)
+`tests/lab/Seed-Lab.ps1` lab domain'inde test OU'sunu, 3 test hesabını (standart, OU'ya delege helpdesk, domain admin), 50 kullanıcıyı, grupları, 10 bilgisayarı, 5 contact'ı, 5100 bulk kullanıcıyı ve 3 silinmiş kullanıcıyı ~60 sn'de kurdu. İkinci çalıştırma hiçbir şey eklemedi (2 sn); yanlış `-LabDomain` ile çalışmayı reddetti.
+
+## Açık kalan
+- Grup üyeleri için yöntem kararı (PLAN §13).
