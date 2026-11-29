@@ -197,9 +197,18 @@ public sealed class SecurityEditTools
             inherited?.Name);
     }
 
-    private async Task<(SecurityIdentifier Sid, string Label)> TrusteeAsync(DomainTarget target, string trustee, CancellationToken cancellationToken)
+    private Task<(SecurityIdentifier Sid, string Label)> TrusteeAsync(DomainTarget target, string trustee, CancellationToken cancellationToken) =>
+        ResolveTrusteeAsync(_ad, target, trustee, cancellationToken);
+
+    /// <summary>A SID, a well-known name, DOMAIN\name, or any identity of the domain, as a SID and a label for results.</summary>
+    internal static async Task<(SecurityIdentifier Sid, string Label)> ResolveTrusteeAsync(AdContext ad, DomainTarget target, string trustee, CancellationToken cancellationToken)
     {
-        var text = trustee.Trim();
+        var text = (trustee ?? string.Empty).Trim();
+        if (text.Length == 0)
+        {
+            throw new ArgumentException("trustee is empty.");
+        }
+
         if (text.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
         {
             var sid = new SecurityIdentifier(text);
@@ -224,7 +233,7 @@ public sealed class SecurityEditTools
             }
         }
 
-        var resolved = await _ad.Identities.ResolveAsync(text, ObjectKind.Any, target, cancellationToken).ConfigureAwait(false);
+        var resolved = await ad.Identities.ResolveAsync(text, ObjectKind.Any, target, cancellationToken).ConfigureAwait(false);
         var value = resolved.Sid ?? throw new ArgumentException($"{resolved.DistinguishedName} has no SID and cannot be a trustee.");
         return (new SecurityIdentifier(value), $"{text} ({value})");
     }

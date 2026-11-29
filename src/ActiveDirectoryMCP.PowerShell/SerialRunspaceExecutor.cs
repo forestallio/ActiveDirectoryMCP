@@ -254,6 +254,7 @@ public sealed class SerialRunspaceExecutor : IAdCommandExecutor, IDisposable
             {
                 "LAPS" => "The LAPS module is part of Windows (Windows 11, Windows 10 and Windows Server 2019 or later with the April 2023 update).",
                 "DNSSERVER" => "Install RSAT: DNS Server Tools.",
+                "CIMCMDLETS" => "CimCmdlets ships with PowerShell; the Modules folder next to the server is incomplete (publish again).",
                 _ => "Install RSAT: Group Policy Management Tools.",
             };
             throw new AdCommandException(AdErrorKind.ModuleMissing, "Import-Module", $"The {module} PowerShell module could not be loaded ({ps.Streams.Error[0]}). {hint}");

@@ -50,6 +50,7 @@ builder.Services.AddSingleton<AuditLog>();
 builder.Services.AddSingleton<AdContext>();
 builder.Services.AddSingleton(sp => new ChangeStore(options.Changes));
 builder.Services.AddSingleton<ISecurityDescriptorAccess, DirectorySecurityAccess>();
+builder.Services.AddSingleton<ActiveDirectoryMCP.Core.Pki.ICaAdministration, CaAdministration>();
 builder.Services.AddSingleton<EditEngine>();
 
 // Output schemas list nullable members (nextCursor, note, ...) as required with type [T, null]; write the nulls so results validate.
@@ -77,6 +78,7 @@ var mcp = builder.Services
     .WithTools<StatusTools>(toolJson)
     .WithTools<DnsTools>(toolJson)
     .WithTools<PkiTools>(toolJson)
+    .WithTools<CaTools>(toolJson)
     .WithResources<ActiveDirectoryMCP.Server.Resources.ConfigResources>()
     .WithRequestFilters(filters => filters.AddListToolsFilter(next => async (context, cancellationToken) =>
     {
@@ -145,6 +147,7 @@ if (options.Mode == ServerMode.ReadWrite)
         .WithTools<SecurityEditTools>(toolJson)
         .WithTools<DnsEditTools>(toolJson)
         .WithTools<PkiEditTools>(toolJson)
+        .WithTools<CaEditTools>(toolJson)
         .WithTools<ChangeTools>(toolJson)
         .WithResources<ChangeResources>();
 }

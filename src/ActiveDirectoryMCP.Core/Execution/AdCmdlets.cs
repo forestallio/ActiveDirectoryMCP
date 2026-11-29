@@ -28,6 +28,8 @@ public static class AdCmdlets
     public const string RemoveDnsServerResourceRecord = "Remove-DnsServerResourceRecord";
     public const string AddDnsServerPrimaryZone = "Add-DnsServerPrimaryZone";
     public const string RemoveDnsServerZone = "Remove-DnsServerZone";
+    public const string GetCimInstance = "Get-CimInstance";
+    public const string InvokeCimMethod = "Invoke-CimMethod";
     public const string GetGPO = "Get-GPO";
     public const string GetGPOReport = "Get-GPOReport";
     public const string GetGPInheritance = "Get-GPInheritance";
@@ -92,11 +94,15 @@ public static class AdCmdlets
         GetDnsServerZone, GetDnsServerResourceRecord, AddDnsServerResourceRecord, RemoveDnsServerResourceRecord, AddDnsServerPrimaryZone, RemoveDnsServerZone,
     };
 
-    public static bool IsAllowed(string name) => AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name) || LapsCmdlets.Contains(name) || DnsCmdlets.Contains(name);
+    /// <summary>CIM, only for the CA's Certificate Services service (status and restart, PLAN §7.8); the class and filter are fixed in code.</summary>
+    private static readonly HashSet<string> CimCmdlets = new(StringComparer.OrdinalIgnoreCase) { GetCimInstance, InvokeCimMethod };
+
+    public static bool IsAllowed(string name) =>
+        AllowedCmdlets.Contains(name) || GroupPolicyCmdlets.Contains(name) || LapsCmdlets.Contains(name) || DnsCmdlets.Contains(name) || CimCmdlets.Contains(name);
 
     public static bool RequiresGroupPolicy(string name) => GroupPolicyCmdlets.Contains(name);
 
     /// <summary>Module that must be imported before the cmdlet runs (the ActiveDirectory module is always loaded).</summary>
     public static string? RequiredModule(string name) =>
-        GroupPolicyCmdlets.Contains(name) ? "GroupPolicy" : LapsCmdlets.Contains(name) ? "LAPS" : DnsCmdlets.Contains(name) ? "DnsServer" : null;
+        GroupPolicyCmdlets.Contains(name) ? "GroupPolicy" : LapsCmdlets.Contains(name) ? "LAPS" : DnsCmdlets.Contains(name) ? "DnsServer" : CimCmdlets.Contains(name) ? "CimCmdlets" : null;
 }

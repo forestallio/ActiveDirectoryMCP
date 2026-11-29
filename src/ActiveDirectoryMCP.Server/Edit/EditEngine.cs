@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using ActiveDirectoryMCP.Core.Changes;
 using ActiveDirectoryMCP.Core.Directory;
 using ActiveDirectoryMCP.Core.Execution;
+using ActiveDirectoryMCP.Core.Pki;
 using ActiveDirectoryMCP.Core.Ldap;
 using ActiveDirectoryMCP.Server.Tools;
 
@@ -68,14 +69,16 @@ public sealed partial class EditEngine
     private readonly ChangeStore _store;
     private readonly TimeProvider _time;
     private readonly ISecurityDescriptorAccess _securityDescriptors;
+    private readonly ICaAdministration _ca;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public EditEngine(AdContext ad, ChangeStore store, TimeProvider time, ISecurityDescriptorAccess securityDescriptors)
+    public EditEngine(AdContext ad, ChangeStore store, TimeProvider time, ISecurityDescriptorAccess securityDescriptors, ICaAdministration? ca = null)
     {
         _ad = ad;
         _store = store;
         _time = time;
         _securityDescriptors = securityDescriptors;
+        _ca = ca ?? new CaAdministration();
     }
 
     public ChangeStore Store => _store;
@@ -513,6 +516,10 @@ public sealed partial class EditEngine
                 return await DeleteCertTemplateAsync(t, guid, oidGuid, record.Details["configuration"]?.GetValue<string>() ?? string.Empty, dryRun, ct).ConfigureAwait(false);
             case ChangeOperations.CertTemplateDelete:
                 return await RestoreCertTemplateAsync(t, record, dryRun, ct).ConfigureAwait(false);
+            case ChangeOperations.CaRevoke:
+            case ChangeOperations.CaReleaseHold:
+            case ChangeOperations.CaSetting:
+                return await RollbackCaAsync(t, record, dryRun, ct).ConfigureAwait(false);
             default:
                 throw new ArgumentException($"Change {changeId} ({record.Operation}) cannot be rolled back.");
         }
@@ -612,6 +619,11 @@ public sealed partial class EditEngine
             case ChangeOperations.CertTemplateDelete:
             case ChangeOperations.CertTemplateRestore:
                 problems.AddRange(await CheckPkiAsync(record, ct).ConfigureAwait(false));
+                break;
+            case ChangeOperations.CaRevoke:
+            case ChangeOperations.CaReleaseHold:
+            case ChangeOperations.CaSetting:
+                problems.AddRange(await CheckCaAsync(record, ct).ConfigureAwait(false));
                 break;
             case ChangeOperations.Delete:
                 var state = await DeletedStateAsync(server, guid, ct).ConfigureAwait(false);

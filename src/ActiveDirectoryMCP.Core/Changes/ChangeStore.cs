@@ -31,6 +31,13 @@ public static class ChangeOperations
     public const string CertTemplateCreate = "CertTemplateCreate";
     public const string CertTemplateDelete = "CertTemplateDelete";
     public const string CertTemplateRestore = "CertTemplateRestore";
+    public const string CaRevoke = "CaRevoke";
+    public const string CaReleaseHold = "CaReleaseHold";
+    public const string CaApprove = "CaApprove";
+    public const string CaDeny = "CaDeny";
+    public const string CaPublishCrl = "CaPublishCrl";
+    public const string CaSetting = "CaSetting";
+    public const string CaRestart = "CaRestart";
 }
 
 /// <summary>One change made by the server: what was done to which object (by GUID), the typed values before and after, and how to undo it.</summary>

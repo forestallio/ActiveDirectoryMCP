@@ -4,7 +4,7 @@
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor) search, read and edit directory objects, Group Policy Objects, AD-integrated DNS and AD CS certificate templates.
 
-> **Status:** early development (0.1.0). Read-only, edit, Group Policy, DNS, AD CS (directory side) and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
+> **Status:** early development (0.1.0). Read-only, edit, Group Policy, DNS, AD CS (templates and the CA itself) and rollback tools work and are tested against a lab with a child domain and a trusted forest. There are no releases yet; build from source.
 
 ## Design in short
 
@@ -37,10 +37,10 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server for on-
   - Windows 10/11: `Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0`, `Add-WindowsCapability -Online -Name Rsat.GroupPolicy.Management.Tools~~~~0.0.1.0` and `Add-WindowsCapability -Online -Name Rsat.Dns.Tools~~~~0.0.1.0`
 
   The Group Policy module is needed only for the GPO tools (`ad_*gpo*`), the DnsServer module only for the DNS tools (`ad_*dns*`). `ad_get_laps_password` uses the LAPS module that is part of Windows (Windows 10/11, Windows Server 2019 or later with the April 2023 update).
-- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445), and `ad_set_object_acl` and `ad_get_object_acl` with `includeAudit` use LDAP directly (signed and sealed). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain. The DNS tools talk to the DNS server (by default the domain controller the server uses) over WinRM/CIM (5985).
+- Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445), and `ad_set_object_acl` and `ad_get_object_acl` with `includeAudit` use LDAP directly (signed and sealed). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain. The DNS tools talk to the DNS server (by default the domain controller the server uses) over WinRM/CIM (5985). The CA tools (`ad_get_ca_status`, `ad_list_ca_requests`, `ad_get_ca_request` and the CA edit tools below) talk to the CA over DCOM/RPC (135 and the dynamic RPC ports; the AD CS role opens them) with Windows' certadm.dll, and `ad_restart_ca_service` and the service state in `ad_get_ca_status` use WinRM (5985) to the CA.
 - No .NET installation: the build output is self-contained.
 
-**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, linking a GPO needs write access to the OU, and reading or changing audit entries (SACL) needs the "Manage auditing and security log" right on the domain controllers. Certificate templates and CA objects live in the forest's configuration partition: changing them needs Enterprise Admins or delegated rights there. No credentials are stored.
+**Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, linking a GPO needs write access to the OU, and reading or changing audit entries (SACL) needs the "Manage auditing and security log" right on the domain controllers. Certificate templates and CA objects live in the forest's configuration partition: changing them needs Enterprise Admins or delegated rights there. The CA itself checks its own roles: ManageCertificates (certificate manager) to approve, deny and revoke, ManageCA (CA administrator) for settings, permissions and CRLs. No credentials are stored.
 
 **To build:** the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, on any Windows x64 machine (it can be the same machine).
 
@@ -186,6 +186,8 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_find_dns_records` | Records in every zone whose name or data contains a text, for example the A and PTR records of an IP address |
 | `ad_list_certificate_authorities` | Enterprise CAs (configuration string, CA certificate, published templates, NTAuth membership), NTAuth and root certificates in AD |
 | `ad_list_certificate_templates`, `ad_get_certificate_template` | Certificate templates with settings decoded (EKUs, validity, subject and enrollment flags, approval, signatures, key options), publishing CAs, and Enroll / AutoEnroll / control rights |
+| `ad_get_ca_status` | An enterprise CA's type, configuration (EditFlags, InterfaceFlags, AuditFilter, CRLFlags with flag names, request handling, validity and CRL periods, publication URLs), permissions, the caller's CA roles and the CertSvc state |
+| `ad_list_ca_requests`, `ad_get_ca_request` | Requests and certificates in a CA's database (issued, pending, revoked, denied, failed; by requester, template, serial, expiry, date), and one with its certificate details (SANs, EKUs, template and SID extensions) |
 
 **Edit (`ReadWrite` mode only)**
 
@@ -214,6 +216,11 @@ The full reference with every parameter is in [docs/tools.md](docs/tools.md) (ge
 | `ad_publish_certificate_template` | Publish a template on an enterprise CA, or unpublish it |
 | `ad_set_certificate_template` | Change template settings: display name, validity and renewal, subject supplied in the request, manager approval, authorized signatures, EKUs, exportable key, key size, autoenrollment, raw flags |
 | `ad_copy_certificate_template` | Duplicate a template with a new OID (not published, no Enroll rights); grant Enroll with `ad_set_object_acl` (extended right `Certificate-Enrollment`) |
+| `ad_revoke_certificate` | Revoke a certificate with a CRL reason, or release one from hold |
+| `ad_approve_certificate_request`, `ad_deny_certificate_request` | Approve or deny a request that waits for CA manager approval |
+| `ad_publish_crl` | Publish a base or delta CRL |
+| `ad_set_ca_setting`, `ad_set_ca_permission` | Change a CA configuration value (named flags of EditFlags, InterfaceFlags, AuditFilter, CRLFlags; any value), grant or remove CA permissions (ManageCA, ManageCertificates, ...) |
+| `ad_restart_ca_service` | Restart Certificate Services so changed settings and permissions take effect |
 | `ad_rollback_change` | Undo a recorded change |
 | `ad_rollback_changes` | Undo several changes, newest first: a list, everything since a time, or everything of a server session |
 | `ad_list_changes` | Recorded changes on this machine, newest first |
@@ -222,7 +229,7 @@ Group Policy editing covers what the Microsoft GroupPolicy module can do. Securi
 
 DNS editing covers records of the types above and AD-integrated primary zones. DNS server settings (forwarders, scavenging, conditional forwarders, zone transfers, DNSSEC) are not supported.
 
-The AD CS tools work on the directory side only: CA and template objects in the configuration partition. Issued and pending certificates, revocation, CRLs and CA settings (the CA's own database and registry) are not supported yet. The tools return template settings and rights as data; they do not assess them.
+The AD CS tools cover the directory side (CA and template objects in the configuration partition) and the CA itself: its database (requests and certificates), revocation, approval, CRL publication, configuration values and permissions, and restarting Certificate Services. Key archival and recovery, database cleanup, CA backup and renewal of the CA certificate are not supported. The tools return settings and rights as data; they do not assess them.
 
 **Resources:** `admcp://config/effective` (mode, identity, pinned domain controllers, limits, log folders) and, in `ReadWrite` mode, `admcp://changes/{changeId}` (one recorded change with typed before and after values).
 
@@ -239,6 +246,8 @@ Group Policy changes follow the same model. A GPO setting, permission or restore
 DNS record changes record the records of the name and type before and after. Rolling one back undoes only what that change did: it removes the records it added and adds back, with their old TTL, the records it removed; records that someone else added to the same name stay. It stops when a record the change added is gone or one it removed is back. Rolling back a zone deletion restores the zone's directory object from the Recycle Bin under its original name, then its record objects, then has the DNS server load it again: the same zone with its records, timestamps and permissions. This works for AD-integrated primary zones with the Recycle Bin enabled.
 
 Publishing a template and changing its settings are attribute changes and roll back like them. Rolling back a template copy deletes the template and its OID object together; rolling that back restores both from the Recycle Bin with the same GUID, OID and permissions. A template that is published on a CA is not deleted by a rollback until it is unpublished. The CA picks up a publish or unpublish from its domain controller within seconds (about 15 in the lab).
+
+On the CA, only a certificate hold can be undone: rolling back a hold releases the certificate, and rolling back a release puts it on hold again. Revocations for any other reason, approvals, denials, CRL publications and restarts are recorded but marked irreversible, and `ad_rollback_change` says why. CA settings and permissions roll back to their previous value (a value that did not exist is deleted again); like the change itself, the rollback takes effect when Certificate Services restarts.
 
 `ad_rollback_changes` undoes several changes in one call, newest first, for example `session=current` for everything done through the running server. Changes that were already rolled back, and change + rollback pairs, are skipped; a change whose rollback was itself rolled back is in effect again and is rolled back. It stops at the first failure. Run it with `dryRun=true` first.
 
@@ -264,6 +273,8 @@ Publishing a template and changing its settings are attribute changes and roll b
 | "The GroupPolicy PowerShell module could not be loaded" | Install Group Policy Management Tools (GPMC). |
 | "The DnsServer PowerShell module could not be loaded" | Install RSAT: DNS Server Tools (see [Requirements](#requirements)). |
 | A DNS tool fails with a WinRM or CIM error | The DNS tools reach the DNS server over WinRM (TCP 5985). Check that WinRM is reachable on that domain controller, or pick another DNS server with `dnsServer`. |
+| A CA tool fails with "The RPC server is unavailable" | The CA is not reachable over DCOM/RPC (TCP 135 and the dynamic RPC ports) or Certificate Services is stopped. Right after a restart, wait a few seconds. |
+| A CA tool fails with "Access is denied" | The account lacks the CA role: ManageCertificates to approve, deny or revoke, ManageCA for settings, permissions and CRLs (`ad_get_ca_status` shows the caller's roles). |
 | "Unable to contact the server" | No domain controller with AD Web Services was reached: check DNS and TCP 9389, or set `Domains[].Server`. In a remote PowerShell session this is also the Kerberos double hop; run the client in an interactive logon. |
 | "Insufficient access rights" or "Access is denied" | The account lacks the Active Directory permission. Objects protected from accidental deletion need `removeProtection=true` to be deleted. |
 | A group with more than 5000 members fails in `ad_get_group_members` | Use `ad_search_objects` with the LDAP filter given in the error message. |
@@ -289,7 +300,7 @@ dotnet test --solution ActiveDirectoryMCP.slnx      # unit tests, no Active Dire
 - `src/ActiveDirectoryMCP.Core`: options, LDAP filters, identity and domain resolution, change log, audit log
 - `src/ActiveDirectoryMCP.PowerShell`: the single-runspace executor that hosts the ActiveDirectory module
 - `src/ActiveDirectoryMCP.Server`: MCP host, tools, edit engine
-- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback) and `Invoke-AdcsTest.ps1` (CA and template reads, template copy, settings, Enroll right, publish, rollback chain; needs an enterprise CA). Run them only in a lab.
+- `tests/lab`: scripts for a lab domain: `Seed-Lab.ps1` (test OU with sample objects), `Invoke-SmokeTest.ps1` (read-only tools through the MCP Inspector) and `Invoke-EditTest.ps1` (every edit tool and its rollback) and `Invoke-GpoTest.ps1` (every GPO tool, GPO delete and restore, batch rollback) and `Invoke-AdminTasksTest.ps1` (permissions, owner and auditing, computer, contact, subnet, gMSA and password policy creation, replication, last logon, LAPS; `-LapsComputer` checks decryption on a Windows LAPS client) and `Invoke-DnsTest.ps1` (every DNS tool in temporary zones and `admcp-e2e-*` names, zone delete and restore, batch rollback) and `Invoke-AdcsTest.ps1` (CA and template reads, template copy, settings, Enroll right, publish, rollback chain; needs an enterprise CA) and `Invoke-CaTest.ps1` (the CA itself: requests with certreq, approve, deny, hold and release, revoke, CRL, settings, permissions, restart; changes the lab CA and restores it). Run them only in a lab.
 
 Design notes and decisions (in Turkish): [PLAN.md](PLAN.md).
 
