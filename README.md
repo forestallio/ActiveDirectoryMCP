@@ -54,7 +54,7 @@ Once the server is connected, you talk to your assistant in plain language and i
 On a domain-joined Windows machine with RSAT and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
 ```powershell
-git clone https://gitlab.com/forestall/ActiveDirectoryMCP.git
+git clone https://github.com/forestallio/ActiveDirectoryMCP.git
 cd ActiveDirectoryMCP
 dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o C:\ActiveDirectoryMCP
 claude mcp add activedirectory --scope user -- C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe
@@ -106,7 +106,7 @@ Early development (0.1.0). The read-only, edit, Group Policy, DNS, AD CS and rol
 2. Get the source and publish it to a folder:
 
    ```powershell
-   git clone https://gitlab.com/forestall/ActiveDirectoryMCP.git
+   git clone https://github.com/forestallio/ActiveDirectoryMCP.git
    cd ActiveDirectoryMCP
    dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o C:\ActiveDirectoryMCP
    ```
@@ -434,7 +434,7 @@ Design, decisions and the history of each phase: [PLAN.md](PLAN.md). Working not
 
 ## Contributing
 
-Issues and merge requests are welcome. Before you start on something larger, open an issue to discuss it. The project deliberately stays a thin MCP server: tools that read and change Active Directory, with rollback. Policy engines, risk ratings, reports or a web interface are out of scope (see the design notes in [PLAN.md](PLAN.md)). A change should come with unit tests (`dotnet test --solution ActiveDirectoryMCP.slnx`), keep tool names, descriptions and messages in English, and regenerate [docs/tools.md](docs/tools.md) when a tool changes. Never commit names, addresses or credentials of a real environment. Report security problems privately as described in [SECURITY.md](SECURITY.md).
+Issues and pull requests are welcome. Before you start on something larger, open an issue to discuss it. The project deliberately stays a thin MCP server: tools that read and change Active Directory, with rollback. Policy engines, risk ratings, reports or a web interface are out of scope (see the design notes in [PLAN.md](PLAN.md)). A change should come with unit tests (`dotnet test --solution ActiveDirectoryMCP.slnx`), keep tool names, descriptions and messages in English, and regenerate [docs/tools.md](docs/tools.md) when a tool changes. Never commit names, addresses or credentials of a real environment. Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

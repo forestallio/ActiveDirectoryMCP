@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report vulnerabilities privately. Do not open a public issue. Open a [confidential issue](https://gitlab.com/forestall/ActiveDirectoryMCP/-/issues/new?issue[confidential]=true) on GitLab instead (or tick "This issue is confidential" when you create one): only the maintainers can see it.
+Please report vulnerabilities privately. Do not open a public issue. Use GitHub's [private vulnerability reporting](https://github.com/forestallio/ActiveDirectoryMCP/security/advisories/new) instead (Security tab → "Report a vulnerability"): only the maintainers can see the report.
 
 Include the affected commit or version, the steps to reproduce, and the impact.
 
