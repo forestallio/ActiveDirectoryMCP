@@ -468,7 +468,7 @@ The repository is on GitHub, public, in the `forestallio` organization (2026-12-
 - Users build it themselves with the step in the README: `dotnet publish -c Release -r win-x64 --self-contained` → folder (no .NET needed on the management machine; ~130 MB). Single-file is not recommended: the contents stay exposed or are extracted to `%TEMP%` at run time (spike 3).
 - CI builds and runs the tests on every commit; the output it produces is only for verification and is not published.
 - There is no website; the documentation is the README (§2 #1). The tool reference, `docs/tools.md`, is generated with `scripts/Update-ToolReference.ps1`, not by hand.
-- The README clones from `https://github.com/forestallio/ActiveDirectoryMCP.git` (2026-12-04). Logo (user's design, 2026-11-29): `assets/logo.svg` (vector, redrawn from the supplied image) and `assets/logo.png` (512 px, transparent); the PNG can be used as the social preview image (repository settings).
+- The README clones from `https://github.com/forestallio/ActiveDirectoryMCP.git` (2026-12-04). Logo (user's design, 2026-11-29): `assets/logo.svg` (vector, redrawn from the supplied image) and `assets/logo.png` (512 px, transparent); GitHub social preview: `assets/social-preview.svg` (1280×640, logo + name + tagline inside the 40 px safe border) rendered to `assets/social-preview.png`, uploaded by hand in the repository settings (there is no API for it).
 
 ---
 

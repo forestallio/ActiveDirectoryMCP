@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="ActiveDirectoryMCP">
+  <title>ActiveDirectoryMCP</title>
+  <defs>
+    <mask id="channel" maskUnits="userSpaceOnUse" x="106" y="86" width="1100" height="1100">
+      <rect x="106" y="86" width="1100" height="1100" fill="#fff"/>
+      <path d="M60 702H608L763 560H1040M1023 844H763L608 702H60" fill="none" stroke="#000" stroke-width="80" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <rect width="1280" height="640" fill="#ffffff"/>
+  <rect y="632" width="1280" height="8" fill="#004BC5"/>
+  <!-- logo + wordmark, centered as one row -->
+  <svg x="171" y="132" width="150" height="150" viewBox="106 86 1100 1100">
+    <g fill="#004BC5" mask="url(#channel)">
+      <path d="M138 285A60 60 0 0 1 198 225H425Q450 225 465.3 244.8L527.7 325.3Q543 345 568 345H940A60 60 0 0 1 1000 405V987A60 60 0 0 1 940 1047H198A60 60 0 0 1 138 987Z"/>
+      <rect x="980" y="486" width="60" height="148"/>
+      <rect x="960" y="762" width="215" height="158" rx="22"/>
+    </g>
+    <rect x="1024" y="476" width="151" height="161" rx="26" fill="#D92426"/>
+  </svg>
+  <text x="345" y="238" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-weight="700" font-size="82" fill="#1F2328" letter-spacing="-1">ActiveDirectory<tspan fill="#004BC5">MCP</tspan></text>
+  <text x="640" y="392" text-anchor="middle" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-weight="600" font-size="50" fill="#1F2328">MCP server for on-premises Active Directory</text>
+  <text text-anchor="middle" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="30" fill="#57606A">
+    <tspan x="640" y="464">Users, groups, permissions, Group Policy, DNS and AD CS</tspan>
+    <tspan x="640" y="506">from your AI assistant. Every change recorded and reversible.</tspan>
+  </text>
+</svg>
