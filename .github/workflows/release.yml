@@ -1,0 +1,111 @@
+# Builds a release from a version tag (v0.1.0, ...) on a GitHub-hosted runner and creates a draft GitHub Release:
+#   ActiveDirectoryMCP-<tag>-win-x64.zip   self-contained server folder (no .NET needed on the target machine)
+#   ActiveDirectoryMCP-<tag>.spdx.json      SBOM (SPDX 2.2, Microsoft sbom-tool), also inside the zip under _manifest
+#   SHA256SUMS.txt                          hashes of both files
+# The zip gets a signed build provenance attestation and an SBOM attestation (Sigstore, GitHub attestations API);
+# verify with: gh attestation verify <zip> --repo forestallio/ActiveDirectoryMCP
+# The binaries are not Authenticode signed (PLAN.md §2 #18, §12.3).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write      # create the release
+      id-token: write      # Sigstore signing certificate for the attestations
+      attestations: write  # store the attestations
+    env:
+      TAG: ${{ github.ref_name }}
+      SBOM_TOOL_VERSION: '4.1.13'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check that the tag matches the project version
+        run: |
+          [xml]$project = Get-Content src/ActiveDirectoryMCP.Server/ActiveDirectoryMCP.Server.csproj
+          $version = @($project.Project.PropertyGroup.Version | Where-Object { $_ })[0]
+          if ("v$version" -ne $env:TAG) { throw "Tag $env:TAG does not match <Version>$version</Version> in ActiveDirectoryMCP.Server.csproj." }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build and unit tests
+        run: |
+          dotnet build ActiveDirectoryMCP.slnx -c Release
+          dotnet test --solution ActiveDirectoryMCP.slnx -c Release --no-build
+
+      - name: Publish
+        run: dotnet publish src/ActiveDirectoryMCP.Server -c Release -r win-x64 --self-contained -o dist/ActiveDirectoryMCP
+
+      - name: SBOM
+        run: |
+          dotnet tool install Microsoft.Sbom.DotNetTool --version $env:SBOM_TOOL_VERSION --tool-path tools
+          ./tools/sbom-tool generate -b dist/ActiveDirectoryMCP -bc src -pn ActiveDirectoryMCP -pv $env:VERSION `
+            -ps forestall.io -nsb https://github.com/forestallio/ActiveDirectoryMCP -V Warning
+          if ($LASTEXITCODE -ne 0) { throw "sbom-tool failed ($LASTEXITCODE)." }
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          $zip = "out/ActiveDirectoryMCP-$env:TAG-win-x64.zip"
+          $sbom = "out/ActiveDirectoryMCP-$env:TAG.spdx.json"
+          Copy-Item dist/ActiveDirectoryMCP/_manifest/spdx_2.2/manifest.spdx.json $sbom
+          Compress-Archive -Path dist/ActiveDirectoryMCP -DestinationPath $zip -CompressionLevel Optimal
+          Get-ChildItem out -File | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content out/SHA256SUMS.txt -Encoding ascii
+          Get-Content out/SHA256SUMS.txt
+          "ZIP=$zip" >> $env:GITHUB_ENV
+          "SBOM=$sbom" >> $env:GITHUB_ENV
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.ZIP }}
+
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.ZIP }}
+          sbom-path: ${{ env.SBOM }}
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          ## Install
+
+          1. Download ``ActiveDirectoryMCP-$env:TAG-win-x64.zip`` and check it (optional, needs the GitHub CLI):
+
+             ``````powershell
+             gh attestation verify ActiveDirectoryMCP-$env:TAG-win-x64.zip --repo forestallio/ActiveDirectoryMCP
+             ``````
+
+             or compare its SHA-256 with ``SHA256SUMS.txt``: ``Get-FileHash .\ActiveDirectoryMCP-$env:TAG-win-x64.zip``.
+          2. Unblock and extract it, for example to ``C:\``: ``Unblock-File .\ActiveDirectoryMCP-$env:TAG-win-x64.zip; Expand-Archive .\ActiveDirectoryMCP-$env:TAG-win-x64.zip C:\``.
+          3. Connect your MCP client to ``C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe`` as described in the [README](https://github.com/forestallio/ActiveDirectoryMCP#connect-an-mcp-client).
+
+          The build is self-contained (no .NET installation needed). It was built and tested by GitHub Actions from this tag; the executables are not Authenticode signed, the attestation proves where the zip comes from. The SBOM lists every package in it.
+
+          "@
+          Set-Content notes.md $notes -Encoding utf8
+          gh release create $env:TAG out/* --draft --verify-tag --title "ActiveDirectoryMCP $env:TAG" --notes-file notes.md --generate-notes

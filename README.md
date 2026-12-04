@@ -34,7 +34,7 @@ Once the server is connected, you talk to your assistant in plain language and i
 - **Data in, data out.** The server returns the data that is asked for and makes the change that is asked for. It does not rate risk, protect "Tier-0" objects or hide attributes: authorization comes only from Active Directory ACLs on the caller's identity, and the analysis belongs to your assistant.
 - **Built on Microsoft components.** The official MCP C# SDK and the ActiveDirectory and GroupPolicy PowerShell modules, hosted in-process (AD Web Services, TCP 9389). PowerShell commands are built from bound parameters only, never from script text.
 - **No stored credentials, no cloud service.** The server acts as the signed-in Windows user. Nothing leaves the machine except what your MCP client sends to its model.
-- **Source only.** No binaries are published; you build it yourself in one command.
+- **Verifiable builds.** Releases are built by GitHub Actions from the tagged source, with SHA-256 sums, an SBOM and signed build provenance you can check with `gh attestation verify`; or build it yourself in one command.
 
 ## What it covers
 
@@ -51,7 +51,15 @@ Once the server is connected, you talk to your assistant in plain language and i
 
 ## Quick start
 
-On a domain-joined Windows machine with RSAT and the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
+On a domain-joined Windows machine with RSAT, download the zip from the [latest release](https://github.com/forestallio/ActiveDirectoryMCP/releases/latest), then:
+
+```powershell
+Unblock-File .\ActiveDirectoryMCP-*-win-x64.zip
+Expand-Archive .\ActiveDirectoryMCP-*-win-x64.zip C:\
+claude mcp add activedirectory --scope user -- C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe
+```
+
+Or build it from source with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
 
 ```powershell
 git clone https://github.com/forestallio/ActiveDirectoryMCP.git
@@ -64,7 +72,7 @@ Then ask your assistant: *"Using the activedirectory tools, show the domain info
 
 ## Status
 
-Early development (0.1.0). The read-only, edit, Group Policy, DNS, AD CS and rollback tools work: they are covered by unit tests and by end-to-end tests against a lab with a child domain, a trusted forest and an enterprise CA ([tests/lab](tests/lab)). There are no releases yet: build from source. Interfaces may still change. Try it in a lab or with a read-only account first.
+Early development (0.1.0). The read-only, edit, Group Policy, DNS, AD CS and rollback tools work: they are covered by unit tests and by end-to-end tests against a lab with a child domain, a trusted forest and an enterprise CA ([tests/lab](tests/lab)). Prebuilt releases are on the [Releases](https://github.com/forestallio/ActiveDirectoryMCP/releases) page. Interfaces may still change. Try it in a lab or with a read-only account first.
 
 ## Contents
 
@@ -94,13 +102,25 @@ Early development (0.1.0). The read-only, edit, Group Policy, DNS, AD CS and rol
 
   The Group Policy module is needed only for the GPO tools (`ad_*gpo*`), the DnsServer module only for the DNS tools (`ad_*dns*`). `ad_get_laps_password` uses the LAPS module that is part of Windows (Windows 10/11, Windows Server 2019 or later with the April 2023 update).
 - Network access to a domain controller of each domain you use: DNS, Kerberos (88), LDAP (389) and AD Web Services (9389); the Group Policy tools also read SYSVOL over SMB (445) and the GPO security settings, audit policy and preference tools write the GPO's `GptTmpl.inf`, `audit.csv`, `Registry.xml`, `Groups.xml` and `Services.xml` there (then raise the GPO version through Windows' Group Policy editor interface, gpedit.dll), and `ad_set_object_acl` and `ad_get_object_acl` with `includeAudit` use LDAP directly (signed and sealed). `ad_get_replication_status` and `ad_get_last_logon` contact every domain controller of the domain. The DNS tools talk to the DNS server (by default the domain controller the server uses) over WinRM/CIM (5985). The CA tools (`ad_get_ca_status`, `ad_list_ca_requests`, `ad_get_ca_request` and the CA edit tools below) talk to the CA over DCOM/RPC (135 and the dynamic RPC ports; the AD CS role opens them) with Windows' certadm.dll, and `ad_restart_ca_service` and the service state in `ad_get_ca_status` use WinRM (5985) to the CA.
-- No .NET installation: the build output is self-contained.
+- No .NET installation: the release zip and the build output are self-contained.
 
 **Account:** the server acts as the Windows user who starts the MCP client. Use an account with exactly the Active Directory permissions you want the AI to have; for example, creating GPOs needs membership in Group Policy Creator Owners, linking a GPO needs write access to the OU, and reading or changing audit entries (SACL) needs the "Manage auditing and security log" right on the domain controllers. Certificate templates and CA objects live in the forest's configuration partition: changing them needs Enterprise Admins or delegated rights there. The CA itself checks its own roles: ManageCertificates (certificate manager) to approve, deny and revoke, ManageCA (CA administrator) for settings, permissions and CRLs. No credentials are stored.
 
-**To build:** the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, on any Windows x64 machine (it can be the same machine).
+**To build from source** (not needed with a release zip): the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, on any Windows x64 machine (it can be the same machine).
 
 ## Build and install
+
+**From a release (recommended).** Download `ActiveDirectoryMCP-<version>-win-x64.zip` from [Releases](https://github.com/forestallio/ActiveDirectoryMCP/releases). The executables are not Authenticode signed; instead, check where the zip comes from, then unblock and extract it:
+
+```powershell
+gh attestation verify .\ActiveDirectoryMCP-v0.1.0-win-x64.zip --repo forestallio/ActiveDirectoryMCP   # GitHub CLI; or compare Get-FileHash with SHA256SUMS.txt
+Unblock-File .\ActiveDirectoryMCP-v0.1.0-win-x64.zip
+Expand-Archive .\ActiveDirectoryMCP-v0.1.0-win-x64.zip C:\    # creates C:\ActiveDirectoryMCP
+```
+
+The attestation shows that GitHub Actions built the zip from this repository at the release tag. The release also has an SPDX SBOM of every package in it (also in the zip under `_manifest`). Environments that allow only signed code (AppLocker, WDAC) need a rule for the folder, or a build from source.
+
+**From source:**
 
 1. Install the .NET 10 SDK, for example with `winget install --id Microsoft.DotNet.SDK.10 --exact`, or with the installer from the link above. Open a new terminal afterwards so `dotnet` is on the `PATH`.
 2. Get the source and publish it to a folder:
@@ -413,9 +433,9 @@ On the CA, only a certificate hold can be undone: rolling back a hold releases t
 
 ## Update and uninstall
 
-**Update:** close the MCP clients that use the server (the exe is in use while they run), then `git pull` and run the same `dotnet publish` command. Settings in `%APPDATA%\ActiveDirectoryMCP` and the logs in `%LOCALAPPDATA%\ActiveDirectoryMCP` are kept.
+**Update:** close the MCP clients that use the server (the exe is in use while they run), then replace the folder with the new release zip (delete the old folder first so no stale files remain), or `git pull` and run the same `dotnet publish` command. Settings in `%APPDATA%\ActiveDirectoryMCP` and the logs in `%LOCALAPPDATA%\ActiveDirectoryMCP` are kept.
 
-**Uninstall:** remove the server from the client configuration (`claude mcp remove activedirectory --scope user` for Claude Code), delete the publish folder, and optionally `%APPDATA%\ActiveDirectoryMCP` and `%LOCALAPPDATA%\ActiveDirectoryMCP`.
+**Uninstall:** remove the server from the client configuration (`claude mcp remove activedirectory --scope user` for Claude Code), delete the install folder, and optionally `%APPDATA%\ActiveDirectoryMCP` and `%LOCALAPPDATA%\ActiveDirectoryMCP`.
 
 ## Development
 
