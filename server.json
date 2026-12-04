@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.forestallio/ActiveDirectoryMCP",
+  "title": "ActiveDirectoryMCP",
+  "description": "On-prem Active Directory: users, groups, ACLs, Group Policy, DNS and AD CS, every change reversible.",
+  "repository": {
+    "url": "https://github.com/forestallio/ActiveDirectoryMCP",
+    "source": "github",
+    "id": "1483833683"
+  },
+  "websiteUrl": "https://github.com/forestallio/ActiveDirectoryMCP",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/forestallio/ActiveDirectoryMCP/main/assets/logo.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/forestallio/ActiveDirectoryMCP/releases/download/v0.1.0/ActiveDirectoryMCP-v0.1.0-win-x64.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ADMCP__Mode",
+          "description": "ReadOnly (default) or ReadWrite; ReadWrite adds the tools that change Active Directory.",
+          "format": "string",
+          "isRequired": false,
+          "default": "ReadOnly",
+          "choices": ["ReadOnly", "ReadWrite"]
+        }
+      ]
+    }
+  ]
+}

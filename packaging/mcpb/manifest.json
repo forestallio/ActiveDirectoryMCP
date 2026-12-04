@@ -1,0 +1,46 @@
+{
+  "manifest_version": "0.3",
+  "name": "activedirectory-mcp",
+  "display_name": "ActiveDirectoryMCP",
+  "version": "0.0.0",
+  "description": "Search, explain and change on-premises Active Directory: users, groups, permissions, Group Policy, DNS and AD CS, with every change recorded and reversible.",
+  "long_description": "A local MCP server for on-premises Active Directory, built on the official MCP C# SDK and Microsoft's ActiveDirectory and GroupPolicy PowerShell modules. It runs as the signed-in Windows user: Active Directory permissions decide what it can read and change. Read-only by default; set Mode to ReadWrite to add the edit tools. Every edit supports a dry run, is written to a local change log and can be rolled back. Windows x64 only, on a domain-joined machine with RSAT (ActiveDirectory module; GroupPolicy and DnsServer for those tools).",
+  "author": {
+    "name": "forestall.io",
+    "url": "https://forestall.io"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/forestallio/ActiveDirectoryMCP"
+  },
+  "homepage": "https://github.com/forestallio/ActiveDirectoryMCP",
+  "documentation": "https://github.com/forestallio/ActiveDirectoryMCP#readme",
+  "support": "https://github.com/forestallio/ActiveDirectoryMCP/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "ActiveDirectoryMCP.exe",
+    "mcp_config": {
+      "command": "${__dirname}/ActiveDirectoryMCP.exe",
+      "args": [],
+      "env": {
+        "ADMCP__Mode": "${user_config.mode}"
+      }
+    }
+  },
+  "tools_generated": true,
+  "keywords": ["active-directory", "ldap", "group-policy", "gpo", "dns", "adcs", "pki", "windows", "powershell", "rollback"],
+  "license": "Apache-2.0",
+  "compatibility": {
+    "platforms": ["win32"]
+  },
+  "user_config": {
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "description": "ReadOnly (default) or ReadWrite. ReadWrite adds the tools that change Active Directory; every change can be rolled back.",
+      "default": "ReadOnly",
+      "required": false
+    }
+  }
+}

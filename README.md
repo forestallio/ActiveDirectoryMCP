@@ -120,6 +120,8 @@ Expand-Archive .\ActiveDirectoryMCP-v0.1.0-win-x64.zip C:\    # creates C:\Activ
 
 The attestation shows that GitHub Actions built the zip from this repository at the release tag. The release also has an SPDX SBOM of every package in it (also in the zip under `_manifest`). Environments that allow only signed code (AppLocker, WDAC) need a rule for the folder, or a build from source.
 
+**Claude Desktop extension.** The release also has `ActiveDirectoryMCP-<version>-win-x64.mcpb`, the same build as an MCP Bundle: open it (or drag it onto Settings → Extensions) to install it in Claude Desktop, then pick `ReadOnly` or `ReadWrite` as the mode in the extension's settings. The server is also listed in the [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.forestallio/ActiveDirectoryMCP`.
+
 **From source:**
 
 1. Install the .NET 10 SDK, for example with `winget install --id Microsoft.DotNet.SDK.10 --exact`, or with the installer from the link above. Open a new terminal afterwards so `dotnet` is on the `PATH`.

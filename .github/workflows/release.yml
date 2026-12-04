@@ -1,10 +1,12 @@
 # Builds a release from a version tag (v0.1.0, ...) on a GitHub-hosted runner and creates a draft GitHub Release:
 #   ActiveDirectoryMCP-<tag>-win-x64.zip   self-contained server folder (no .NET needed on the target machine)
+#   ActiveDirectoryMCP-<tag>-win-x64.mcpb  the same folder as an MCP Bundle (one-click install in Claude Desktop;
+#                                          packaging/mcpb/manifest.json), also the package of the MCP Registry entry
 #   ActiveDirectoryMCP-<tag>.spdx.json      SBOM (SPDX 2.2, Microsoft sbom-tool), also inside the zip under _manifest
-#   SHA256SUMS.txt                          hashes of both files
-# The zip gets a signed build provenance attestation and an SBOM attestation (Sigstore, GitHub attestations API);
+#   SHA256SUMS.txt                          hashes of the files above
+# The zip and the bundle get a signed build provenance attestation and an SBOM attestation (Sigstore, GitHub attestations API);
 # verify with: gh attestation verify <zip> --repo forestallio/ActiveDirectoryMCP
-# The binaries are not Authenticode signed (PLAN.md §2 #18, §12.3).
+# The binaries are not Authenticode signed (PLAN.md §2 #10, §12.3). Publishing the draft starts mcp-registry.yml.
 name: Release
 
 on:
@@ -29,6 +31,7 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       SBOM_TOOL_VERSION: '4.1.13'
+      MCPB_VERSION: '2.1.2'
     defaults:
       run:
         shell: pwsh
@@ -39,6 +42,9 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
 
       - name: Check that the tag matches the project version
         run: |
@@ -67,24 +73,42 @@ jobs:
           New-Item -ItemType Directory out | Out-Null
           $zip = "out/ActiveDirectoryMCP-$env:TAG-win-x64.zip"
           $sbom = "out/ActiveDirectoryMCP-$env:TAG.spdx.json"
+          $mcpb = "out/ActiveDirectoryMCP-$env:TAG-win-x64.mcpb"
           Copy-Item dist/ActiveDirectoryMCP/_manifest/spdx_2.2/manifest.spdx.json $sbom
           Compress-Archive -Path dist/ActiveDirectoryMCP -DestinationPath $zip -CompressionLevel Optimal
+
+          # MCP Bundle: the same folder plus manifest.json (version from the tag) and the icon.
+          Copy-Item dist/ActiveDirectoryMCP bundle -Recurse
+          $manifest = Get-Content packaging/mcpb/manifest.json -Raw | ConvertFrom-Json
+          $manifest.version = $env:VERSION
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content bundle/manifest.json -Encoding utf8NoBOM
+          Copy-Item assets/logo.png bundle/icon.png
+          npx --yes "@anthropic-ai/mcpb@$env:MCPB_VERSION" validate bundle/manifest.json
+          if ($LASTEXITCODE -ne 0) { throw "mcpb validate failed." }
+          npx --yes "@anthropic-ai/mcpb@$env:MCPB_VERSION" pack bundle $mcpb
+          if ($LASTEXITCODE -ne 0) { throw "mcpb pack failed." }
+
           Get-ChildItem out -File | Sort-Object Name | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
           } | Set-Content out/SHA256SUMS.txt -Encoding ascii
           Get-Content out/SHA256SUMS.txt
           "ZIP=$zip" >> $env:GITHUB_ENV
           "SBOM=$sbom" >> $env:GITHUB_ENV
+          "MCPB=$mcpb" >> $env:GITHUB_ENV
 
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ env.ZIP }}
+          subject-path: |
+            ${{ env.ZIP }}
+            ${{ env.MCPB }}
 
       - name: Attest SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ env.ZIP }}
+          subject-path: |
+            ${{ env.ZIP }}
+            ${{ env.MCPB }}
           sbom-path: ${{ env.SBOM }}
 
       - name: Create draft release
@@ -104,7 +128,9 @@ jobs:
           2. Unblock and extract it, for example to ``C:\``: ``Unblock-File .\ActiveDirectoryMCP-$env:TAG-win-x64.zip; Expand-Archive .\ActiveDirectoryMCP-$env:TAG-win-x64.zip C:\``.
           3. Connect your MCP client to ``C:\ActiveDirectoryMCP\ActiveDirectoryMCP.exe`` as described in the [README](https://github.com/forestallio/ActiveDirectoryMCP#connect-an-mcp-client).
 
-          The build is self-contained (no .NET installation needed). It was built and tested by GitHub Actions from this tag; the executables are not Authenticode signed, the attestation proves where the zip comes from. The SBOM lists every package in it.
+          **Claude Desktop:** open ``ActiveDirectoryMCP-$env:TAG-win-x64.mcpb`` (or drag it onto Settings, Extensions) to install it as an extension, and choose the mode (ReadOnly or ReadWrite) in its settings.
+
+          The build is self-contained (no .NET installation needed). It was built and tested by GitHub Actions from this tag; the executables are not Authenticode signed, the attestation proves where the zip and the bundle come from. The SBOM lists every package in it.
 
           "@
           Set-Content notes.md $notes -Encoding utf8
