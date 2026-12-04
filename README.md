@@ -12,6 +12,8 @@
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows%20x64-0078D4)](#requirements)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-orange)](#status)
 
+[![forestallio/ActiveDirectoryMCP MCP server](https://glama.ai/mcp/servers/forestallio/ActiveDirectoryMCP/badges/card.svg)](https://glama.ai/mcp/servers/forestallio/ActiveDirectoryMCP)
+
 </div>
 
 ActiveDirectoryMCP is a local [Model Context Protocol](https://modelcontextprotocol.io) server for on-premises Active Directory. It runs on the administrator's own machine over stdio, with the administrator's own Windows identity, and lets an MCP client (Claude Code, Claude Desktop, VS Code, Cursor and others) work with directory objects, permissions, Group Policy, AD-integrated DNS and Active Directory Certificate Services.
@@ -70,13 +72,18 @@ claude mcp add activedirectory --scope user -- C:\ActiveDirectoryMCP\ActiveDirec
 
 Then ask your assistant: *"Using the activedirectory tools, show the domain info."* Add `-e ADMCP__Mode=ReadWrite` to the last command when you want the edit tools. The sections below explain each step and the other MCP clients.
 
+## Listings
+
+- [MCP Registry](https://registry.modelcontextprotocol.io): `io.github.forestallio/ActiveDirectoryMCP`, installs the `.mcpb` bundle from the latest release.
+- [Glama](https://glama.ai/mcp/servers/forestallio/ActiveDirectoryMCP): browse the tools and check the server's quality score. The server needs a domain-joined Windows machine with RSAT, so it cannot be tried in an online sandbox; install it from a [release](https://github.com/forestallio/ActiveDirectoryMCP/releases/latest) instead.
+
 ## Status
 
 Early development (0.1.0). The read-only, edit, Group Policy, DNS, AD CS and rollback tools work: they are covered by unit tests and by end-to-end tests against a lab with a child domain, a trusted forest and an enterprise CA ([tests/lab](tests/lab)). Prebuilt releases are on the [Releases](https://github.com/forestallio/ActiveDirectoryMCP/releases) page. Interfaces may still change. Try it in a lab or with a read-only account first.
 
 ## Contents
 
-- [What you can ask](#what-you-can-ask) · [Highlights](#highlights) · [What it covers](#what-it-covers) · [Quick start](#quick-start) · [Status](#status)
+- [What you can ask](#what-you-can-ask) · [Highlights](#highlights) · [What it covers](#what-it-covers) · [Quick start](#quick-start) · [Listings](#listings) · [Status](#status)
 - [Requirements](#requirements)
 - [Build and install](#build-and-install)
 - [Connect an MCP client](#connect-an-mcp-client)
