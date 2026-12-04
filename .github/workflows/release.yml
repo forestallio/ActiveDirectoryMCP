@@ -88,9 +88,11 @@ jobs:
           npx --yes "@anthropic-ai/mcpb@$env:MCPB_VERSION" pack bundle $mcpb
           if ($LASTEXITCODE -ne 0) { throw "mcpb pack failed." }
 
-          Get-ChildItem out -File | Sort-Object Name | ForEach-Object {
+          # LF line endings so that `sha256sum -c SHA256SUMS.txt` works on Linux too.
+          $sums = Get-ChildItem out -File | Sort-Object Name | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content out/SHA256SUMS.txt -Encoding ascii
+          }
+          [IO.File]::WriteAllText("$PWD/out/SHA256SUMS.txt", (($sums -join "`n") + "`n"))
           Get-Content out/SHA256SUMS.txt
           "ZIP=$zip" >> $env:GITHUB_ENV
           "SBOM=$sbom" >> $env:GITHUB_ENV
